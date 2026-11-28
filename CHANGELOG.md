@@ -133,9 +133,9 @@ La 1.1 porte surtout sur la garantie des ressources et le temps réel. Un conten
 
 **Publiés hors du cœur.** Ces plugins et services ne sont pas dans la 1.1. Ils s'installent par Réglages → Mises à jour.
 
-- **Témoin d'échéance** : cartouchier 0.1.16, color_corrector 0.15.5, delay 0.14.9, mixer 0.23.73, multiview 0.116.38, split 0.24.16, stills 0.19.39.
-- **Priorité temps réel** : cartouchier 0.1.16, decklink_io 0.29.59, mixer 0.23.73, multiview 0.116.38, stills 0.19.39.
-- **mixer 0.23.73** : keyers chroma et linear/luma en C, avec l'image bobi-compute 0.85 ; sur une image plus ancienne, il garde le calcul précédent et le dit.
+- **Témoin d'échéance** : cartouchier 0.1.16, color_corrector 0.15.5, delay 0.14.9, mixer 0.23.74, multiview 0.116.38, split 0.24.16, stills 0.19.39.
+- **Priorité temps réel** : cartouchier 0.1.16, decklink_io 0.29.59, mixer 0.23.74, multiview 0.116.38, stills 0.19.39.
+- **mixer 0.23.74** : keyers chroma et linear/luma en C, avec l'image bobi-compute 0.85 ; sur une image plus ancienne, il garde le calcul précédent et le dit. Un seul fil de calcul par défaut pour ces noyaux.
 - **multiview 0.116.38** : écran de démarrage pendant l'ouverture des entrées, et câblage à chaud depuis la page Câbles.
 - **2110_io 0.108.2** : l'image ne dépend plus du processeur de la machine qui l'a construite.
 - **tsl 0.2.4** : un nom reçu en TSL n'écrase plus le nom d'un port de projet, sauf si le port l'accepte.
