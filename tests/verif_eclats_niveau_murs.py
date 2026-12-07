@@ -117,7 +117,7 @@ tree = ast.parse(src)
 wrap = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "reconcile_fabric_node")
 n_sync = sum(1 for n in ast.walk(wrap) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "sync_shard_levels")
 verifie(n_sync == 2, "the sync runs at every pass, fabric_auto on and off", n_sync)
-from app import settings, compositor_fabric                                   # noqa: E402
+from app import settings                                                      # noqa: E402
 ran = []
 deploy.sync_shard_levels = lambda nid: ran.append(nid)
 settings.get = lambda k, d=None: "off" if k == "fabric_auto" else d

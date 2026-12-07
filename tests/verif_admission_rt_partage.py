@@ -18,7 +18,6 @@ grew past it afterwards is alerted. Held here, offline:
 
     ./venv/bin/python tests/verif_admission_rt_partage.py
 """
-import ast
 import json
 import os
 import re
