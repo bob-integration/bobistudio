@@ -38,6 +38,12 @@ RUN = tempfile.mkdtemp(prefix="deadlines_split_")
 PRELUDE = textwrap.dedent("""
     import os, sys, time, importlib.util
     sys.path.insert(0, %r)
+    # A `python -c` child is not seen as a test run: point the database at the run directory
+    # BEFORE app.database binds the path, or it opens the production one.
+    from app import config
+    config.DB_PATH = os.path.join(os.environ["BOBI_LIVE_DIR"], "t.db")
+    from app import database
+    database.DB_PATH = config.DB_PATH
     src = os.environ.get("DEADLINES_PY")
     if src:                                   # mutation testing: load the copy as app.deadlines
         import app

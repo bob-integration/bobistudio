@@ -39,7 +39,7 @@ def verifie(cond, libelle, detail=None):
 
 
 if not os.path.isfile(os.path.join(D, "script.py")):
-    print("  · plugins/decklink_io absent, skipped")
+    print("  SKIP(component): plugins/decklink_io absent - not checked")
     sys.exit(0)
 
 from app import database                                                     # noqa: E402

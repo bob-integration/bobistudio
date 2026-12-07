@@ -259,6 +259,11 @@ bomb = fake("fake_marker_in_string.py", 's = "RUNNER: timeout=9999"\nprint(s)\n'
 ok(rt.declared_timeout(bomb, 120) == 120, "D5. the marker inside a string is not a marker")
 ok(rt.declared_timeout(fake("fake_huge.py", "# RUNNER: timeout=999999\n"), 120) == rt.MAX_TIMEOUT,
    "D6. a declared timeout is capped (%d s)" % rt.MAX_TIMEOUT)
+_, _, und, _ = rt.scan_output("  \x1b[32m✓\x1b[0m 3d. published as non mesuré\n"
+                              "  \x1b[33m  plugin absent: skipped\x1b[0m\n")
+ok(len(und) == 1 and "absent" in und[0],
+   "D7. colour codes are ignored: a coloured passed check is not an abstention, a coloured "
+   "abstention still is", und)
 
 shutil.rmtree(TMP, ignore_errors=True)
 print()

@@ -392,6 +392,15 @@ si besoin, sans toucher au commit). `git log` l'affiche sous le message ; elle v
 privé avec `git push origin refs/notes/commits`. Pas dans `docs/chantiers/` : ce dossier est
 publié.
 
+**Rien ne part en public avant vérification**, commit comme release (décidé le 2026-12-07 : un
+push de mixer a publié 22 mentions d'un prénom, et le commit qui les retirait l'a signalé). Avant
+tout push vers un dépôt public — un sous-module public poussé est PUBLIÉ — et avant toute release
+ou mise à jour du catalogue : lister les commits qui partent (`git log origin/main..<sha>`),
+scanner leurs messages ET leurs diffs (adresses du site, noms de client, de testeur ou de
+personne, liens de session), puis montrer la liste et les notes à l'utilisateur et attendre son
+accord. Un défaut se corrige AVANT le push, en réécrivant les commits locaux : jamais par un
+commit public de retrait, qui ne retire rien de l'historique et attire l'œil dessus.
+
 Filet : `tools/publier.sh` liste les messages qui contiennent une adresse du site ou un titre
 trop long. Il prévient sans bloquer tant que la publication se fait en un commit ; il
 bloquera quand le rejeu commit par commit sera en place.

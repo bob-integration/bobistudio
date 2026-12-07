@@ -77,6 +77,6 @@ if os.path.isfile(os.path.join(ac, "plugin.json")):
     ok(size < 20 * 1024 * 1024, "3. audio_console export under the 20 MB import cap (%.1f MB)"
        % (size / 1048576), size)
 else:
-    print("  --  3. audio_console not checked out: skipped")
+    print("  SKIP(component): 3. audio_console not checked out - not checked")
 
 sys.exit(1 if ko else 0)

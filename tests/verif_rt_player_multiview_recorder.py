@@ -79,7 +79,7 @@ from app import plugins, realtime                                             # 
 print("\n1. multiview")
 src, tree, man = plugin("multiview")
 if src is None:
-    print("  · plugins/multiview absent, skipped")
+    print("  SKIP(component): plugins/multiview absent - not checked")
 else:
     body = tree.body
     rt_at = [i for i, n in enumerate(body) if isinstance(n, ast.If) and calls(n, "rt_promote")]
@@ -105,7 +105,7 @@ else:
 print("\n2. recorder")
 src, tree, man = plugin("recorder")
 if src is None:
-    print("  · plugins/recorder absent, skipped")
+    print("  SKIP(component): plugins/recorder absent - not checked")
 else:
     fn = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
     cap = fn.get("_capture")
@@ -122,7 +122,7 @@ else:
 print("\n3. player")
 src, tree, man = plugin("player")
 if src is None:
-    print("  · plugins/player absent, skipped")
+    print("  SKIP(component): plugins/player absent - not checked")
 else:
     fn = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
     ns_ = fn["_native_start"]

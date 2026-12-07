@@ -208,7 +208,7 @@ print("\n── 7. et l'éditeur le DIT, là où l'on coche ──────�
 # donc muet au moment où l'on coche « diffuser ». La note doit être sous la destination.
 _js = os.path.join(RACINE, "plugins", "streamer", "control.js")
 if not os.path.exists(_js):
-    verifie("7-. (sous-module streamer absent de cette copie : section sautée)", True)
+    print("  SKIP(component): plugins/streamer absent from this copy - section 7 not checked")
 else:
     _c = open(_js, encoding="utf-8").read()
     if MUT == "editeur_muet":

@@ -91,7 +91,7 @@ if core_plugins.is_service("media_manager"):
     page = cli.get("/workspace/%d" % PID).get_data(as_text=True)
     verifie('id="wsp-mm-holder"' in page and "const HAS_MM = true;" in page, "workspace: holder and widget are there")
 else:
-    print("  – media_manager not checked out here: skipped")
+    print("  SKIP(component): media_manager not checked out here - part 2 not checked")
 
 print()
 if ko:

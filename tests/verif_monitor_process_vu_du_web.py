@@ -28,6 +28,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _RUN = tempfile.mkdtemp(prefix="split_vu_web_")
 os.environ["BOBI_LIVE_DIR"] = _RUN
 os.environ.pop("BOBI_PROCESS_ROLE", None)
+from app import config, database                         # noqa: E402
+config.DB_PATH = database.DB_PATH = os.path.join(_RUN, "t.db")   # BEFORE any access
+database._tls.__dict__.pop("conn", None)
+database.init_db()
 
 from app import live_state, liveness, live_topics        # noqa: E402
 

@@ -472,7 +472,7 @@ try:
     from services.audio import lv2_plugins as lv2
 except ImportError:
     lv2 = None
-    print("  --    services/audio absent from this tree: section skipped")
+    print("  SKIP(component): services/audio absent from this tree - section 7 not checked")
 if lv2 is not None:
     node_driver.upload_file = lambda *a, **k: (False, "offline test")
     lv2.bundles = lambda: []

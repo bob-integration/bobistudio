@@ -99,6 +99,9 @@ def looks_like_abstention(line):
 TIMEOUT_MARKER_RE = re.compile(r"^\s*(?:#|//)\s*RUNNER:\s*timeout=(\d+)\s*$", re.MULTILINE)
 
 PROD_READ_RE = re.compile(r"test opened the production database (\S+) READ-ONLY")
+# Colour codes are not part of a line: « \x1b[32m✓ ... non mesuré » is a passed check, and the
+# ✓ is only seen once the code in front of it is gone.
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def discover():
@@ -129,7 +132,7 @@ def scan_output(text):
     """→ (declared [(cause, reason)], malformed [line], undeclared [line], prod_reads [path])."""
     declared, malformed, undeclared, prod_reads = [], [], [], []
     for raw in text.splitlines():
-        line = raw.rstrip()
+        line = ANSI_RE.sub("", raw).rstrip()
         m = SKIP_RE.match(line)
         if m:
             if m.group(1) in CAUSES:
