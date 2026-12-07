@@ -68,6 +68,13 @@ _FABRICS_FENCE_PATCH = ("plugins/_compute_runtime/patches/mxl-fabrics-fence-noti
 # target setup — upstream passes nullptr. Compute and media images only (they run the RDMA links).
 _FABRICS_DEMO_OPTS_PATCH = ("plugins/_compute_runtime/patches/mxl-fabrics-demo-options.patch",
                             "plugins/_compute_runtime/patches/mxl-fabrics-demo-options.patch")
+# Patch libmxl-fabrics: the audio bounce buffer registered as ONE memory region per target (session
+# RDMA, 2026-11-30). Compute image only. Both ends of a link must carry it.
+_FABRICS_AUDIO_ONE_MR_PATCH = ("plugins/_compute_runtime/patches/mxl-fabrics-audio-one-mr.patch",
+                               "plugins/_compute_runtime/patches/mxl-fabrics-audio-one-mr.patch")
+# RDMA replication daemon sources (CMake project), COPY-ed whole into the mxl-builder stage of
+# the compute image. Without this entry the COPY fails (cf. _NTCOPY).
+_RDMAD = ("plugins/_compute_runtime/rdmad", "plugins/_compute_runtime/rdmad")
 # Convertisseur v210↔planar (C auto-vectorisé) compilé dans l'étage v210-builder de l'image
 # compute → libbobi_v210.so (+ variante AVX2), chargée par bobimxl (chantier interop MXL).
 _V210_CONV = ("script_templates/v210convert.c", "script_templates/v210convert.c")
@@ -116,7 +123,7 @@ _IMAGES = {
     "compute": {"label": "bobi-compute (calcul)", "meta": "plugins/_compute_runtime/meta.json",
                 "prefix": "bobi-compute", "field": "compute_image",
                 "stage": [("plugins/_compute_runtime/Dockerfile", "Dockerfile"), _AGENT, _BOBIMXL,
-                          _PLANAR_PATCH, _PLANAR_SLICES_PATCH, _FABRICS_SLICE_PATCH, _FABRICS_FENCE_PATCH, _FABRICS_DEMO_OPTS_PATCH, _V210_CONV, _MVK, _NTCOPY, _SCOPEK, _STILLSK]
+                          _PLANAR_PATCH, _PLANAR_SLICES_PATCH, _FABRICS_SLICE_PATCH, _FABRICS_FENCE_PATCH, _FABRICS_DEMO_OPTS_PATCH, _FABRICS_AUDIO_ONE_MR_PATCH, _RDMAD, _V210_CONV, _MVK, _NTCOPY, _SCOPEK, _STILLSK]
                          + _LICENCES},
     # Variante GPU/NVIDIA de l'image compute : fine couche FROM bobi-compute:<ver> + cupy[ctk]
     # (cf. plugins/_compute_gpu_runtime/Dockerfile). node_only = buildée SUR le nœud GPU (image
@@ -187,8 +194,6 @@ _IMAGES = {
                           ("plugins/2110_io/mtl_rx.c", "mtl_rx.c"),
                           ("plugins/2110_io/docker/controller.py", "controller.py"),
                           ("plugins/2110_io/docker/entrypoint.sh", "entrypoint.sh"),
-                          # Patch libmtl st40/AF-XDP (RX ANC : mbuf port=UINT16_MAX → fallback mono-port).
-                          ("plugins/2110_io/docker/patch_st40_afxdp_port.py", "patch_st40_afxdp_port.py"),
                           # Patch libmtl 2022-7 hitless TX (port au lien mort ⇒ drop, cf. 0.38.0).
                           ("plugins/2110_io/docker/patch_afxdp_tx_link_drop.py", "patch_afxdp_tx_link_drop.py"),
                           # Patch libmtl RX+TX resetting guard (RX+TX pacing RL même port, cf. 0.39.5).
@@ -244,17 +249,43 @@ _IMAGES = {
                           # CLOCK_REALTIME à la plage du noyau, anti-windup, re-saut au-delà de 1 ms
                           # (emballements de dl360-1 du 16 et du 17/10). APRÈS patch_ptp_adjust_freq.
                           ("plugins/2110_io/docker/patch_phc2sys_servo_bound.py", "patch_phc2sys_servo_bound.py"),
+                          # Patch libmtl PHC SERVO BOUND : servo du PHC borné (fréquence, anti-windup,
+                          # ré-acquisition > 1 ms), barrière à 100 µs minimum, rejet effectif partout.
+                          ("plugins/2110_io/docker/patch_ptp_phc_servo_bound.py", "patch_ptp_phc_servo_bound.py"),
+                          # Patch libmtl DOMAIN + UTC : filtre de domaine (PTP_DOMAIN), offset UTC du
+                          # maître courant. Étape 1 de docs/chantiers/BMCA_LIBMTL.md.
+                          ("plugins/2110_io/docker/patch_ptp_domain_utc.py", "patch_ptp_domain_utc.py"),
+                          # libmtl BMCA shadow patch: the master a BMCA would choose, computed and
+                          # published, never acted on. Step 2 of docs/chantiers/BMCA_LIBMTL.md.
+                          ("plugins/2110_io/docker/patch_ptp_bmca_shadow.py", "patch_ptp_bmca_shadow.py"),
+                          # libmtl BMCA active patch: best qualified master per port, only the SLAVE
+                          # port writes the clock. Steps 3-4 of docs/chantiers/BMCA_LIBMTL.md.
+                          ("plugins/2110_io/docker/patch_ptp_bmca_active.py", "patch_ptp_bmca_active.py"),
                           # Patch libmtl DEV LINK WAIT : budget dev_detect_link 90s->120s
                           # (MT_DEV_LINK_POLL_COUNT 300->400) pour l'entraînement autoneg+FEC E810 100G DPDK.
                           ("plugins/2110_io/docker/patch_dev_link_wait.py", "patch_dev_link_wait.py"),
                           # Patch libmtl EPOCH-SHIFT TX (émission décalée après l'epoch, stamp nominal, cf. 0.41.0).
                           ("plugins/2110_io/docker/patch_epoch_shift.py", "patch_epoch_shift.py"),
+                          # Re-join multicast groups once the link is back after a TM commit (port
+                          # restart): inputs of the port were deaf 15-18 s until the watchdog (2026-12-03).
+                          ("plugins/2110_io/docker/patch_mcast_restore_after_commit.py", "patch_mcast_restore_after_commit.py"),
+                          # Keep the E810 link up across that port stop (ice link_state_on_close=up):
+                          # the 100G link took 6.9 s to come back after each commit (2026-12-03).
+                          ("plugins/2110_io/docker/patch_ice_link_up_on_close.py", "patch_ice_link_up_on_close.py"),
                           # Patch DPDK ice_tm move retry (fix RACINE sessions TX mortes en cold-batch,
                           # cf. 0.46.0) : cible ice_tm.c (driver DPDK), pas libmtl — dépose un .patch
                           # dans patches/dpdk/<ver>/ du clone MTL, appliqué par build_dpdk.sh lui-même.
                           # Retry borné (5×20ms) du move admin-queue firmware + dégradation (queue
                           # laissée en place) au lieu de tuer le port entier si le move échoue quand même.
                           ("plugins/2110_io/docker/patch_ice_tm_move_retry.py", "patch_ice_tm_move_retry.py"),
+                          # DPDK ice: an already-up link is left alone on port start; each TM commit
+                          # renegotiated the 100G link (~7 s of deaf inputs, 2026-12-03).
+                          ("plugins/2110_io/docker/patch_ice_keep_link_up.py", "patch_ice_keep_link_up.py"),
+                          # One process-wide lock around every PHC access + PHC timer skew witness
+                          # (dl-360-1 outputs 76 ms late while the engine said locked, 2026-12-04).
+                          ("plugins/2110_io/docker/patch_ptp_phc_lock.py", "patch_ptp_phc_lock.py"),
+                          # 2110-21 probe of an RX session judged against the TROFF of its source SDP.
+                          ("plugins/2110_io/docker/patch_rx_tp_troff.py", "patch_rx_tp_troff.py"),
                           # Chantier MXL : mtl_rx.c lie libmxl (étage builder identique à compute,
                           # patché planar) et controller.py importe bobimxl pour la simu/txgen.
                           _BOBIMXL, _PLANAR_PATCH, _PLANAR_SLICES_PATCH, _FABRICS_SLICE_PATCH, _FABRICS_FENCE_PATCH]},
@@ -590,8 +621,20 @@ def record_node_only_tag(which, node_id, tag):
     spec = _IMAGES[which]
     if spec.get("setting"):
         _autofill_nodes_image(which, tag)
-    else:
+    elif spec["field"] != "image" or not _keep_pinned(db_get_node(node_id), "image", tag):
         db_update_node(node_id, **{spec["field"]: tag})
+
+
+def _keep_pinned(node, field, tag):
+    """True when `node` pins its engine image: the tag is NOT written, and the alert says so.
+    Only `nodes.image` can be pinned; the build itself still lands on the node."""
+    if field != "image" or not node or not int(node.get("image_pinned") or 0):
+        return False
+    if (node.get("image") or "").strip() != tag:
+        db_add_alert("alert.image.tag_pinned", "info", node_id=node.get("id"), kind="prep",
+                     params={"tag": tag, "n": node.get("name") or node.get("id"),
+                             "kept": node.get("image") or ""})
+    return True
 
 
 def _autofill_nodes_image(which, tag, alert=True):
@@ -624,7 +667,7 @@ def _autofill_nodes_image(which, tag, alert=True):
         if not _image_present_node(n, tag, force=True):
             non_verifies.append(n)
             continue
-        if (n.get(field) or "").strip() != tag:
+        if (n.get(field) or "").strip() != tag and not _keep_pinned(n, field, tag):
             db_update_node(n["id"], **{field: tag})
             filled += 1
     for n in (non_verifies if alert else ()):
@@ -1004,6 +1047,19 @@ def _materialize_image_tar(which, tag, dest, build_node=None):
     return (ok, "docker save local" if ok else "docker save local échoué (image présente côté contrôleur ?)")
 
 
+def _tar_config(tar_path):
+    """Image ID of the freshly built tar, or None when unreadable (then it is published again).
+
+    The tag alone does not say the image is the same: a plugin is rebuilt under the same version
+    while it is iterated on. On 2026-12-05 a rebuilt bobi-mtl:0.108.11 was skipped as "already
+    published" and both nodes pulled the previous build by its digest."""
+    from .. import oci_push
+    try:
+        return oci_push.tar_config_digest(tar_path)
+    except Exception:
+        return None
+
+
 def _publish_to_registry(tag, tar_path):
     """Publish the image to the internal registry when it is usable. → digest, or None (the tar
     path is then used, as before the registry). A failure is SAID, never swallowed: a node that
@@ -1013,7 +1069,9 @@ def _publish_to_registry(tag, tar_path):
         return None
     known = registry.expected_digest(tag)
     if known and registry.remote_digest(tag) == known:
-        return known                  # already published: no need to recompress gigabytes
+        built = _tar_config(tar_path)
+        if built and registry.published_config(tag) == built:
+            return known              # this very image already published: no need to recompress gigabytes
     ok, res = registry.publish_tar(tag, tar_path)
     if ok:
         return res

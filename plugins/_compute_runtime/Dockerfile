@@ -160,13 +160,30 @@ COPY plugins/_compute_runtime/patches/mxl-fabrics-fence-notification.patch /tmp/
 # and the target. Upstream passes nullptr: without it, an audio flow wider than 31 channels
 # overflows the initiator completion queue even on a release that has #736.
 COPY plugins/_compute_runtime/patches/mxl-fabrics-demo-options.patch /tmp/mxl-fabrics-demo-options.patch
+# Audio bounce buffer registered as ONE memory region per target (and the initiator's entry headers as
+# one): upstream registers one region per entry, history / batch = 3243 at 0.125 ms. Measured
+# 2026-11-30 (batch 6): 145-195 ms to open a target, a 230 KB target info, and bnxt_re's max_mr (16384)
+# reached at ~5 such targets; patched: open below noise, 283 B target info, latency and CPU unchanged. Both ends must carry the patch:
+# an unpatched initiator facing a patched target delivers nothing (every entry lands on entry 0).
+COPY plugins/_compute_runtime/patches/mxl-fabrics-audio-one-mr.patch /tmp/mxl-fabrics-audio-one-mr.patch
 RUN git apply --verbose /tmp/mxl-planar-type.patch \
  && git apply --verbose /tmp/mxl-planar-slices.patch \
  && git apply --verbose /tmp/mxl-fabrics-slice-reset.patch \
  && git apply --verbose /tmp/mxl-fabrics-fence-notification.patch \
  && git apply --verbose /tmp/mxl-fabrics-demo-options.patch \
+ && git apply --verbose /tmp/mxl-fabrics-audio-one-mr.patch \
  && cmake --build build -j"$(nproc)" \
  && cmake --install build
+# bobi-rdmad: one RDMA replication daemon per interface (plugins/_compute_runtime/rdmad,
+# protocol in PROTOCOL.md). Built against the baseline install, x86-64-v2 like the MXL tools so it
+# runs on the R620s. Replaces two mxl-fabrics-demo containers per link when the rdma service
+# setting `rdma_transport` is `daemon`; mxl-fabrics-demo stays for the `containers` fallback.
+COPY plugins/_compute_runtime/rdmad /src/rdmad
+RUN cmake -S /src/rdmad -B /src/rdmad/build -G Ninja -DCMAKE_MAKE_PROGRAM=/usr/bin/ninja \
+      -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=/usr/local/bin/cxx-v2 \
+      -DCMAKE_PREFIX_PATH=/opt/mxl-install \
+ && cmake --build /src/rdmad/build \
+ && install -D -m 0755 /src/rdmad/build/bobi-rdmad /opt/rdmad/bobi-rdmad
 # Variante OPTIMISÉE (x86-64-v3 = AVX2 + FMA + BMI2). Arbre déjà patché, dépendances vcpkg déjà
 # bâties → seule la compilation de MXL est refaite. Architecture ÉPINGLÉE, pas native : le résultat
 # ne dépend plus de la machine de build (le build natif produisait de l'AVX-512 sur un Xeon récent,
@@ -289,6 +306,7 @@ COPY --from=mxl-builder /opt/libfabric/lib/libfabric.so* /usr/local/lib/
 # (Validé au banc : deps restantes = libstdc++6/libgcc_s/libc/libm = libs système présentes.)
 COPY --from=mxl-builder /opt/mxl-install/lib/ /usr/local/lib/
 COPY --from=mxl-builder /opt/mxl-install/bin/ /usr/local/bin/
+COPY --from=mxl-builder /opt/rdmad/bobi-rdmad /usr/local/bin/bobi-rdmad
 # Variante AVX2/FMA/BMI2, choisie AUTOMATIQUEMENT par l'éditeur de liens sur un CPU capable
 # (glibc ≥ 2.33 — trixie l'a). Sur un CPU antérieur, le sous-dossier est simplement ignoré et la
 # baseline du chemin normal s'applique : aucun aiguillage à écrire, aucune image par nœud.
@@ -313,9 +331,9 @@ RUN ldconfig
 # parce que retirer `libfabric1` d'apt avait supprimé une dépendance qu'il tirait transitivement.
 # La réplication RDMA serait morte au premier lien, en production, sans aucun signal au build.
 # On exige donc que TOUTES les dépendances dynamiques du chemin RDMA soient résolues DANS L'IMAGE.
-RUN if ldd /usr/local/lib/libmxl-fabrics.so /usr/local/bin/mxl-fabrics-demo 2>&1 | grep -q "not found"; then \
+RUN if ldd /usr/local/lib/libmxl-fabrics.so /usr/local/bin/mxl-fabrics-demo /usr/local/bin/bobi-rdmad 2>&1 | grep -q "not found"; then \
       echo "ERREUR: dépendance dynamique NON RÉSOLUE dans l'image runtime (chemin RDMA) :"; \
-      ldd /usr/local/lib/libmxl-fabrics.so /usr/local/bin/mxl-fabrics-demo 2>&1 | grep "not found"; \
+      ldd /usr/local/lib/libmxl-fabrics.so /usr/local/bin/mxl-fabrics-demo /usr/local/bin/bobi-rdmad 2>&1 | grep "not found"; \
       false; \
     fi
 

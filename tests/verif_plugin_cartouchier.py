@@ -96,7 +96,7 @@ if not os.path.isfile(os.path.join(DOSSIER, "plugin.json")):
         print("ÉCHEC : plugins/cartouchier est vide — sous-module non initialisé.\n"
               "        git submodule update --init plugins/cartouchier", file=sys.stderr)
         sys.exit(1)
-    print("SAUTÉ : plugins/cartouchier absent et non inscrit dans .gitmodules — rien à vérifier.")
+    print("SKIP(component): plugins/cartouchier absent and not declared in .gitmodules - nothing checked")
     sys.exit(0)
 
 import numpy as np  # noqa: E402

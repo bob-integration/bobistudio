@@ -64,7 +64,24 @@ _lock = threading.Lock()
 #   l'ambre, exactement comme deux contributions d'un même mélangeur.
 _tally_par_source: dict = {}
 _tally_state: dict = {}
-_tally_dirty = threading.Event()
+
+
+class _TallySignal(threading.Event):
+    """The change signal, plus the live topics: every raise of the signal also wakes the
+    `tally` topic (app/live_topics.py), pushed to the open screens. The signal itself is
+    CONSUMED by its three readers (`acquitter_changement`): a fourth one waiting on it would
+    steal their wake-ups, hence a poke, which only sets an event of the running topic."""
+
+    def set(self):
+        super().set()
+        try:
+            from .live_topics import poke
+            poke("tally")
+        except Exception:                                                  # noqa: BLE001
+            pass
+
+
+_tally_dirty = _TallySignal()
 
 
 
@@ -268,6 +285,13 @@ def entrees_a_l_image(st, bus):
     l'image : lui seul le SAIT (décision de l'utilisateur, 28/10 : « une source au PGM via un key doit
     être active aussi »). Moteur plus ancien : le seul bus de fond, comme avant."""
     t = (st or {}).get("tally")
+    if isinstance(bus, str) and (bus.startswith("aux:") or bus.startswith("mepub:")):
+        # Aux et programme publié d'un M/E (mélangeur ≥ 0.23.83) : leur liste dans `tally.aux` /
+        # `tally.me_published`. Absente : rien (une source non publiée n'est à l'image nulle part).
+        cle, n = ("aux", bus[4:]) if bus.startswith("aux:") else ("me_published", bus[6:])
+        d = t.get(cle) if isinstance(t, dict) else None
+        lst = d.get(n) if isinstance(d, dict) else None
+        return [int(i) for i in lst if isinstance(i, int)] if isinstance(lst, list) else []
     if isinstance(bus, str) and bus.startswith("out:"):
         # Sortie programme nommée (mélangeur à sorties multiples, ≥ 0.23.53) : sa liste à elle, publiée
         # dans `tally.outputs` sous son id. Moteur qui ne la publie pas : le contenu du PGM — c'est
@@ -826,6 +850,11 @@ def invalider_libelles():
     une seconde pendant laquelle l'exploitant voit son texte refusé, et se demande s'il a été
     pris en compte."""
     _labels_cache["ts"] = 0.0
+    try:
+        from .live_topics import poke
+        poke("labels")
+    except Exception:                                                      # noqa: BLE001
+        pass
 
 
 def _labels_snapshot():
@@ -1170,11 +1199,13 @@ def _sortie_a_l_antenne(ct, niveaux):
 def _mixer_publisher():
     import requests as _req
     from app.database import db_get_containers
+    from app import liveness
     while not _stop_evt.is_set():
         try:
             _mixer_publisher_tick(_req, db_get_containers)
+            liveness.beat("tally-mixer-publisher")
         except Exception as e:
-            log.debug(f"TSL mixer publisher: {e}")
+            liveness.fail("tally-mixer-publisher", log, e)
         if _stop_evt.wait(timeout=0.3):
             break
 
@@ -1291,6 +1322,24 @@ def _mixer_publisher_tick(_req, db_get_containers):
                     continue
                 for shm in shms:
                     _poser(resolve_ref(shm) or shm, couleur)
+            # AUX et programmes publiés des M/E (0.23.83) : chacun SA couleur (aucun / rouge / vert,
+            # défaut aucun), réglée dans ses params ; ses sources = sa liste dans `tally`.
+            _t = st.get("tally") if isinstance(st.get("tally"), dict) else {}
+            _cols = []
+            for _a in params.get("auxes") or ():
+                if isinstance(_a, dict):
+                    _cols.append((((_t.get("aux") or {}).get(str(_a.get("id")))), _a.get("tally")))
+            _mes = params.get("mes") if isinstance(params.get("mes"), list) else []
+            for _j, _m in enumerate(_mes):
+                if _j and isinstance(_m, dict) and _m.get("publish"):
+                    _cols.append((((_t.get("me_published") or {}).get(str(_j + 1))), _m.get("publish_tally")))
+            for _lst, _col in _cols:
+                if _col not in ("red", "green") or not isinstance(_lst, list):
+                    continue
+                for _i in _lst:
+                    if isinstance(_i, int):
+                        _shm = st.get(cle_input(_i)) or ""
+                        _poser(resolve_ref(_shm) or _shm, _col)
         # ★ REMPLACEMENT INTÉGRAL, PAR MÉLANGEUR. `poser_tally` retire tout ce que CE mélangeur
         # avait posé et qu'il ne pose plus — un changement de PGM éteint donc l'ancienne source —
         # sans jamais toucher à ce qu'un autre écrivain affirme sur les mêmes clés.
@@ -1321,6 +1370,7 @@ def _distributor():
     # tuile sautée. Les porteurs subsistent pour les protocoles SORTANTS, qui eux doivent bien
     # écrire un numéro sur un fil — mais plus rien ne LIT à travers eux.
     from app.database import db_get_containers
+    from app import liveness
     _last_push: dict = {}   # vmid → (dernier payload poussé, ts) — anti-repush identique (cf. plus bas)
 
     while not _stop_evt.is_set():
@@ -1391,7 +1441,8 @@ def _distributor():
                 heriter_soeurs(state, suiveurs_de(par_shm, _labels_snapshot()))
             except Exception as e:
                 log.debug("TSL: propagation ignorée ce tour (%s)", e)
-        except Exception:
+        except Exception as e:
+            liveness.fail("tally-distributor", log, e)   # was a silent `continue`
             continue
 
         updates_by_vmid: dict = {}
@@ -1617,6 +1668,7 @@ def _distributor():
                 _last_push[vmid] = (payload, _now_p)
             except Exception:
                 _last_push.pop(vmid, None)   # échec → re-pousser au prochain tour
+        liveness.beat("tally-distributor")
 
 
 def demarrer():
@@ -1629,6 +1681,9 @@ def demarrer():
     arreter()
     _stop_evt.clear()
     _tally_dirty.clear()
+    from app import liveness
+    liveness.arm("tally-distributor")
+    liveness.arm("tally-mixer-publisher")
     _dist_thr = threading.Thread(target=_distributor, daemon=True)
     _dist_thr.start()
     _mixer_pub_thr = threading.Thread(target=_mixer_publisher, daemon=True)
@@ -1638,6 +1693,9 @@ def demarrer():
 def arreter():
     """Arrête les deux fils. `_tally_dirty` est levé pour débloquer les `wait` en cours."""
     global _dist_thr, _mixer_pub_thr
+    from app import liveness
+    liveness.disarm("tally-distributor")
+    liveness.disarm("tally-mixer-publisher")
     _stop_evt.set()
     _tally_dirty.set()
     for thr in (_dist_thr, _mixer_pub_thr):

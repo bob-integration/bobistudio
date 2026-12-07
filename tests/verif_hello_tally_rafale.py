@@ -255,7 +255,7 @@ try:
            if (_load_dc(c) or {}).get("type") == "hello_world" and c.get("status") == "running"]
 except Exception as _e:
     _hw, _cli = [], None
-    print("  (chemin réel non mesurable : %s)" % _e)
+    print("  SKIP(env): real path not exercised - %s" % " ".join(str(_e).split()))
 
 if _hw:
     _v = _hw[0]["vmid"]

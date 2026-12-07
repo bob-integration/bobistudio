@@ -24,6 +24,7 @@ dicts de config — aucun conteneur, aucune DB, aucun réseau. Entièrement test
 import hashlib
 import json
 import logging
+import re
 import time
 
 log = logging.getLogger(__name__)
@@ -102,15 +103,48 @@ def _norm_path(p):
     return p[len("/dev/shm/"):] if p.startswith("/dev/shm/") else p
 
 
+_AUDIO_PATH_NONE = "__none__"      # multiview sentinel: explicitly no audio
+
+
+def _resolved_audio(cfg):
+    """The audio stream the multiview really reads for this cell — mirror of the script's
+    `_audio_name_for(cfg, 0)`: wired `audio_path`, else derived from the video (`x_N` ->
+    `x_audio_N`); `__none__` = none."""
+    v = cfg.get("audio_path")
+    v = v.strip() if isinstance(v, str) else ""
+    if v == _AUDIO_PATH_NONE:
+        return _AUDIO_PATH_NONE
+    if v:
+        return _norm_path(v)
+    m = re.match(r"(.+?)_(\d+)$", _norm_path(cfg.get("path")))
+    return f"{m.group(1)}_audio_{int(m.group(2))}" if m else ""
+
+
+def _resolved_anc(cfg):
+    """The ANC stream the multiview really reads — mirror of the script's `_anc_path_for`: wired
+    `anc_path`, else derived from a `/dev/shm/x_N` video path (`x_anc_N`)."""
+    v = (cfg.get("anc_path") or "").strip() if isinstance(cfg.get("anc_path"), str) else ""
+    if v:
+        return _norm_path(v)
+    m = re.match(r"(/dev/shm/.+?)_(\d+)$", cfg.get("path") or "")
+    return _norm_path(f"{m.group(1)}_anc_{m.group(2)}") if m else ""
+
+
 def cell_signature(cfg, style):
     """Signature de contenu d'une cellule (1 fenêtre composée) : source + taille + habillage,
-    dans le contexte de style global. Indépendante de la position (x/y) dans le mur."""
+    dans le contexte de style global. Indépendante de la position (x/y) dans le mur.
+    Audio and ANC are signed as the streams the cell really READS, not as stored (2026-12-02):
+    a cell wired to `x_audio_1` and one left on « auto » (derived from `x_1`: the same stream)
+    render the same pixels, but signed apart they were computed twice — measured on dl-360-1,
+    two walls' worth of tiles, 3 containers too many."""
     body = {"_t": "cell", "style": style}
     for k, v in cfg.items():
-        if k in _CELL_LAYOUT_SKIP_FIELDS:
+        if k in _CELL_LAYOUT_SKIP_FIELDS or k in ("audio_path", "anc_path"):
             continue
-        # Chemins normalisés (avec ou sans /dev/shm/ → même signature) : path + suiveurs.
-        body[k] = _norm_path(v) if k in ("path", "audio_path", "anc_path") else v
+        # Chemins normalisés (avec ou sans /dev/shm/ → même signature).
+        body[k] = _norm_path(v) if k == "path" else v
+    body["audio_path"] = _resolved_audio(cfg)
+    body["anc_path"] = _resolved_anc(cfg)
     return _h(body)
 
 
@@ -311,12 +345,25 @@ def _free_cuts(cells, axis):
     return out
 
 
+# ROWS FIRST (2026-12-04). In slice mode a shard composes and publishes its output top-down, band by
+# band. Two tiles STACKED in one shard serialize: the bottom tile's work can only start once the top
+# source has fully arrived, i.e. after the slot. Measured on dl380-1: a 2x2 wall cut into two
+# COLUMNS gave shard 1523 (two 2110 sources stacked) ~7 ms of work after the slot and ~0.3 slot
+# lost per second, while a shard whose top tile was already complete kept 7 ms of margin. Tiles
+# SIDE BY SIDE advance at the pace of their sources. The stacking moves to the assembler, which only
+# copies (~2.5 ms for half a 1080p frame). Hence a horizontal cut is preferred whenever its
+# imbalance stays within ROW_CUT_SLACK of the region's area — not only on a tie: on a 2x3 wall the
+# vertical cut is perfectly balanced and would stack three tiles per shard. A cut between the rows
+# of an ODD number of rows leaves at least a third of imbalance (1 row against 2): just above 1/3.
+ROW_CUT_SLACK = 0.34
+
+
 def _best_cut(cells):
-    """Meilleure coupe guillotine (axe, coord, gauche, droite) équilibrant au mieux les DEUX
-    parts par aire de bbox, ou None si aucune coupe propre n'existe."""
-    best = None
-    best_score = None
-    for axis in ("x", "y"):
+    """Meilleure coupe guillotine (axe, coord, gauche, droite), ou None si aucune coupe propre
+    n'existe. Horizontal cut (axis 'y', i.e. ROWS) first while its area imbalance is within
+    ROW_CUT_SLACK of the region; otherwise the most balanced cut on either axis."""
+    def _best_on(axis):
+        best, best_score = None, None
         for c, left, right in _free_cuts(cells, axis):
             al = _bbox(left)
             ar = _bbox(right)
@@ -324,7 +371,15 @@ def _best_cut(cells):
             if best_score is None or score < best_score:
                 best_score = score
                 best = (axis, c, left, right)
-    return best
+        return best, best_score
+
+    by, sy = _best_on("y")
+    bx, sx = _best_on("x")
+    if by is not None:
+        _x0, _y0, w, h = _bbox(cells)
+        if sy <= ROW_CUT_SLACK * w * h or bx is None or sy <= sx:
+            return by
+    return bx
 
 
 def _guillotine_partition(cells, max_cells, area_budget, force=False):
@@ -366,18 +421,33 @@ def _guillotine_partition(cells, max_cells, area_budget, force=False):
             + _guillotine_partition(right, max_cells, area_budget))   # `force` : premier niveau seul
 
 
-def plan_fabric(multiviews, max_cells_per_shard=6, shard_area_frac=0.5, join=None):
+# ─── Pooling: may a wall share its zones with other walls? (decided with Cyril 2026-12-04) ────
+# A separate question from the level (what a container deserves when the CPU runs short) and from
+# « cut when it saturates » (who decides to cut a wall that cannot keep up): it says whether the
+# wall may read a zone computed ONCE for several walls. The default computes its own; the mode
+# comes from its measured likeness to other walls, never from its rank.
+#   own       never shares (the default — until 2026-12-06 every cut wall shared silently);
+#   proposed  sharing is proposed in the Murs tool and applied when the user validates;
+#   auto      shares by itself.
+POOLING_MODES = ("own", "proposed", "auto")
+DEFAULT_POOLING = "own"
+
+
+def plan_fabric(multiviews, max_cells_per_shard=6, shard_area_frac=0.5, join=None, pool=None):
     """`multiviews` = {key: params}. `join` = signatures of SHARED nodes already rendered for walls
     kept as they are: an element with one of them tiles that node, even in a single wall.
+    `pool` = keys of the walls allowed to share a zone with others (None: all of them); a wall
+    outside it computes all its cells in its own shards.
     Renvoie un PLAN pur :
         {"nodes":   {sig: {"kind", "out_wh", "elements": [(elem_sig, relx, rely, w, h)…],
                            "shared_by": [keys]}},
          "outputs": {key: {"tiles": [(node_sig, x, y, w, h)…]}}}
     où chaque `tile` place la sortie d'un nœud à son offset dans le mur `key`. Pur, déterministe."""
     decomps = {k: decompose_multiview(p) for k, p in multiviews.items()}
-    shared = shared_elements(decomps)          # {elem_sig: [keys]} présents sur ≥2 multiviews
+    _pooled = {k: d for k, d in decomps.items() if pool is None or k in pool}
+    shared = shared_elements(_pooled)          # {elem_sig: [keys]} présents sur ≥2 multiviews
     for _s in sorted(join or ()):
-        _ks = [k for k, d in decomps.items() if any(e["sig"] == _s for e in d["cells"] + d["overlays"])]
+        _ks = [k for k, d in _pooled.items() if any(e["sig"] == _s for e in d["cells"] + d["overlays"])]
         if _ks:
             shared[_s] = sorted(set(shared.get(_s, [])) | set(_ks), key=str)
     nodes = {}
@@ -398,7 +468,7 @@ def plan_fabric(multiviews, max_cells_per_shard=6, shard_area_frac=0.5, join=Non
 
     # 1+3a. Éléments PARTAGÉS → un nœud par signature (contenu rendable canonique à l'origine 0,0) ;
     # chaque mur le tuile à SON offset.
-    for k, d in decomps.items():
+    for k, d in _pooled.items():
         for e in d["cells"] + d["overlays"]:
             if e["sig"] not in shared:
                 continue
@@ -419,10 +489,11 @@ def plan_fabric(multiviews, max_cells_per_shard=6, shard_area_frac=0.5, join=Non
     # régions guillotine NON-CHEVAUCHANTES (cf. _guillotine_partition). Overlays non partagés →
     # rendus directement par l'assembleur (cheap).
     for k, d in decomps.items():
-        residual = [e for e in d["cells"] if e["sig"] not in shared]
+        _sh = shared if k in _pooled else {}
+        residual = [e for e in d["cells"] if e["sig"] not in _sh]
         if not residual:
             for e in d["overlays"]:
-                if e["sig"] not in shared:
+                if e["sig"] not in _sh:
                     outputs[k]["overlays"].append(dict(e["ov"]))
             continue
         # Découpage en shards : partition guillotine → bboxes NON-CHEVAUCHANTES, compactes et
@@ -446,7 +517,7 @@ def plan_fabric(multiviews, max_cells_per_shard=6, shard_area_frac=0.5, join=Non
                                "chroma": d["style"].get("chroma"), "bit_depth": d["style"].get("bit_depth"), "default_template": d["style"].get("default_template"), "default_template_ref": d["style"].get("default_template_ref"), "force_cpu": bool(d["style"].get("force_cpu"))}
             outputs[k]["tiles"].append((nsig, ox, oy, bw, bh))
         for e in d["overlays"]:
-            if e["sig"] not in shared:
+            if e["sig"] not in _sh:
                 outputs[k]["overlays"].append(dict(e["ov"]))
     return {"nodes": nodes, "outputs": outputs}
 
@@ -589,12 +660,14 @@ def _merge_parents(row, walls):
 _proposals = {}
 
 
-def _proposal(node_id, walls, plan, kept, frozen_sigs, max_cells, held=None):
+def _proposal(node_id, walls, plan, kept, frozen_sigs, max_cells, held=None, pool=None, asked=None):
     """The plan of every wall together, when it is better than keeping the walls on air as they
     are (fewer containers or less area rendered), or when a « manual » wall saturates (`held`);
-    else None."""
+    else None. `pool` = walls allowed to share in that plan (pooling auto or proposed); `asked` =
+    walls whose pooling is « proposed »: a change of theirs is applied only on validation."""
     held = held or {}
-    full = plan_fabric({str(v): p for v, p in walls.items()}, max_cells)
+    asked = {str(v) for v in (asked or ())}
+    full = plan_fabric({str(v): p for v, p in walls.items()}, max_cells, pool=pool)
     now = {s: tuple(n["out_wh"]) for s, n in plan["nodes"].items()}
     now.update({s: (int(r.get("out_w") or 0), int(r.get("out_h") or 0)) for s, r in kept.items()})
     after = {s: tuple(n["out_wh"]) for s, n in full["nodes"].items()}
@@ -602,15 +675,16 @@ def _proposal(node_id, walls, plan, kept, frozen_sigs, max_cells, held=None):
     if not held and (set(after) == set(now) or (area(after) >= area(now) and len(after) >= len(now))):
         _proposals.pop(node_id, None)
         return None
-    recut = sorted([v for v, sigs in frozen_sigs.items()
-                    if sigs != {t[0] for t in full["outputs"][str(v)]["tiles"]}] + list(held))
-    if not recut:                        # nothing on air to re-cut: nothing to ask
-        _proposals.pop(node_id, None)
-        return None
     _now_tiles = {str(v): {t[0] for t in o["tiles"]} for v, o in plan["outputs"].items()}
     _now_tiles.update({str(v): s for v, s in frozen_sigs.items()})
     changed = sorted(int(v) for v in walls
                      if _now_tiles.get(str(v)) != {t[0] for t in full["outputs"][str(v)]["tiles"]})
+    recut = sorted(set([v for v, sigs in frozen_sigs.items()
+                        if sigs != {t[0] for t in full["outputs"][str(v)]["tiles"]}] + list(held)
+                       + [v for v in changed if str(v) in asked]))
+    if not recut:                        # nothing on air to re-cut: nothing to ask
+        _proposals.pop(node_id, None)
+        return None
     create = [list(n.get("shared_by") or []) for s, n in sorted(full["nodes"].items())
               if s not in now and db_fabric_get(s) is None]
     prev = _proposals.get(node_id) or {}
@@ -940,7 +1014,7 @@ def reconcile_fabric(node_id, mvs, latency_ms, deploy_fn, destroy_fn, reconfigur
                      fps=50, chroma=None, bit_depth=None, name_prefix="fab", budget_by_vmid=None,
                      slice_mode=False, etat_fn=None, rebind_fn=None, pret_fn=None,
                      max_noeuds=None, perime_fn=None, restaurables=None, script_fn=None,
-                     frozen=None, regroup=False, in_place=None, hold=None):
+                     frozen=None, regroup=False, in_place=None, hold=None, pooling=None):
     """mvs={vmid: logical_params}, latency_ms={vmid: own_latency_ms|None}. Callbacks :
       deploy_fn(name, params, hostname)   crée un conteneur NŒUD (shard) ;
       destroy_fn(name)                    le détruit ;
@@ -964,6 +1038,10 @@ def reconcile_fabric(node_id, mvs, latency_ms, deploy_fn, destroy_fn, reconfigur
       regroup                             True = plan every wall again (a proposal applied) ;
       hold                                walls set to « manual » when they saturate: a wall of
                                           theirs that saturates is not cut, its cut is proposed ;
+      pooling                             {vmid: own|proposed|auto} (see POOLING_MODES); None =
+                                          every wall « auto » (the behaviour before 2026-12-06).
+                                          Live plan: « auto » walls share, « proposed » ones too
+                                          when a proposal is applied (`regroup`) ;
       in_place                            walls STOPPED by the caller for the cut-over: the old
                                           nodes go first (room for the new ones), nothing is
                                           pushed to them, the caller starts them again ;
@@ -1033,9 +1111,14 @@ def reconcile_fabric(node_id, mvs, latency_ms, deploy_fn, destroy_fn, reconfigur
                     kept[r["signature"]] = r
                     frozen_sigs.setdefault(vmid, set()).add(r["signature"])
     _join = {s for s, r in kept.items() if r.get("kind") == "shared"}
+    _mode = (lambda v: "auto") if pooling is None else \
+        (lambda v: pooling.get(v) if pooling.get(v) in POOLING_MODES else DEFAULT_POOLING)
+    _pool = {str(v) for v in mvs if _mode(v) == "auto" or (regroup and _mode(v) == "proposed")}
+    _pool_full = {str(v) for v in mvs if _mode(v) in ("auto", "proposed")}
+    _asked = {v for v in mvs if _mode(v) == "proposed"}
     if max_noeuds and kept:
         max_noeuds = max(1, max_noeuds - len(kept))     # the kept nodes hold their cores
-    plan = (plan_fabric({str(v): p for v, p in heavy.items()}, max_cells_per_shard, join=_join)
+    plan = (plan_fabric({str(v): p for v, p in heavy.items()}, max_cells_per_shard, join=_join, pool=_pool)
             if heavy else {"nodes": {}, "outputs": {}})
     # ── SHARDER EN UNE SEULE TUILE NE SERT À RIEN ────────────────────────────────────────────
     # La saturation décide de sharder, mais elle ne dit pas que la découpe SERA parallèle. Un mur
@@ -1060,7 +1143,7 @@ def reconcile_fabric(node_id, mvs, latency_ms, deploy_fn, destroy_fn, reconfigur
         _mc = max_cells_per_shard
         while len(plan["nodes"]) > max_noeuds and _mc < 64:
             _mc *= 2
-            plan = plan_fabric({str(v): p for v, p in heavy.items()}, _mc, join=_join)
+            plan = plan_fabric({str(v): p for v, p in heavy.items()}, _mc, join=_join, pool=_pool)
         log.info("tissu : découpe ré-agrégée à %d nœud(s) (max_cells %d → %d) — le nœud n'en "
                  "épingle que %d", len(plan["nodes"]), max_cells_per_shard, _mc, max_noeuds)
         if len(plan["nodes"]) > max_noeuds:
@@ -1087,11 +1170,11 @@ def reconcile_fabric(node_id, mvs, latency_ms, deploy_fn, destroy_fn, reconfigur
                      "retour au monolithe", _v)
         res.setdefault("sharding_sans_gain", []).append(_v)
     if _solos:
-        plan = (plan_fabric({str(v): p for v, p in heavy.items()}, max_cells_per_shard, join=_join)
+        plan = (plan_fabric({str(v): p for v, p in heavy.items()}, max_cells_per_shard, join=_join, pool=_pool)
                 if heavy else {"nodes": {}, "outputs": {}})
-    if frozen_p or held:
+    if frozen_p or held or (_asked & (set(heavy) | set(frozen_p))):
         res["proposal"] = _proposal(node_id, {**heavy, **frozen_p, **held}, plan, kept, frozen_sigs,
-                                    max_cells_per_shard, held=held)
+                                    max_cells_per_shard, held=held, pool=_pool_full, asked=_asked)
     else:
         _proposals.pop(node_id, None)
     want = set(plan["nodes"]) | set(kept)

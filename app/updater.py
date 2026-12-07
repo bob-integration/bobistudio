@@ -394,14 +394,23 @@ def _ensure_requirements(zpath):
 
 def restart_service():
     """Relance le service hors de notre cgroup (sinon le restart nous tue avant l'heure)."""
+    # Split orchestrator (app/process_split.py): the code just applied may carry a new monitor
+    # unit; then the web restarts FIRST and the monitor after it (both run init_db). Single
+    # process: only `systemctl restart bobistudio`, as before.
+    from . import process_split
+    try:
+        process_split.sync_installed_unit()
+    except Exception as e:
+        log.error("monitor unit not updated (%s); restarting anyway", e)
+    script = "; ".join(" ".join(c) for c in process_split.restart_commands())
     # systemd-run lance un transient timer indépendant → notre réponse HTTP part d'abord.
     try:
         subprocess.Popen(["systemd-run", "--on-active=2s", "--quiet",
-                          "systemctl", "restart", SERVICE])
+                          "/bin/sh", "-c", script])
         return
     except FileNotFoundError:
         pass
-    subprocess.Popen(["bash", "-c", f"sleep 2; systemctl restart {SERVICE}"],
+    subprocess.Popen(["bash", "-c", f"sleep 2; {script}"],
                      start_new_session=True)
 
 

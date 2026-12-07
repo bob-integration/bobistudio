@@ -17,6 +17,7 @@ import sqlite3
 import threading
 from .database import get_db, db_get_node, db_add_alert
 from . import cpu_weight
+from . import remote_cmd as _rc
 from .episodes import EtatEpisodes as _Episodes
 
 log = logging.getLogger(__name__)
@@ -1094,9 +1095,11 @@ def read_nic_numa_map(node):
     if not ifs:
         return {}
     # Un seul exec pour toutes les interfaces déclarées (l'ifname reste la clé de sortie).
+    # Declared names and PCI addresses are typed in a form: each is one quoted word here.
     cmd = "; ".join(
-        "echo \"%s:$(cat /sys/bus/pci/devices/%s/numa_node 2>/dev/null || echo -1)\""
-        % (nm, pci) for nm, pci in ifs)
+        "echo %s:\"$(cat %s 2>/dev/null || echo -1)\""
+        % (_rc.quote_argv([nm]), _rc.quote_argv(["/sys/bus/pci/devices/%s/numa_node" % pci]))
+        for nm, pci in ifs)
     try:
         rc, out, _ = node_driver.host_exec(node, cmd, timeout=15)
         if rc != 0:

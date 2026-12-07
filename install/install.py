@@ -176,6 +176,8 @@ STR = {
         "db_init": "Initialisation de la base de données…", "db_ok": "Base de données initialisée",
         "h_svc": "Service systemd (bobistudio)", "svc_copied": "Fichier service copié",
         "svc_active": "Service bobistudio : actif",
+        "svc_split": "Deux processus : web (bobistudio) + surveillance (bobistudio-monitor)",
+        "svc_mon_bad": "Service bobistudio-monitor : {s} — voir : journalctl -u bobistudio-monitor -n 30",
         "svc_bad": "Service bobistudio : {s} — voir : journalctl -u bobistudio -n 30",
         "build_kept": "build_info.json déjà présent — conservé",
         "build_written": "identité posée : {l}",
@@ -319,6 +321,8 @@ STR = {
         "db_init": "Initializing the database…", "db_ok": "Database initialized",
         "h_svc": "systemd service (bobistudio)", "svc_copied": "Service file copied",
         "svc_active": "bobistudio service: active",
+        "svc_split": "Two processes: web (bobistudio) + monitoring (bobistudio-monitor)",
+        "svc_mon_bad": "bobistudio-monitor service: {s} — see: journalctl -u bobistudio-monitor -n 30",
         "svc_bad": "bobistudio service: {s} — see: journalctl -u bobistudio -n 30",
         "build_kept": "build_info.json already present — kept",
         "build_written": "identity recorded: {l}",
@@ -378,6 +382,7 @@ OPTIONS = {
     "token": "--token-file", "update": "--update", "net": "--net", "services": "--services",
     "target": "--target", "inventory": "--inventory", "confirm": "--confirm",
     "purge_images": "--purge-images", "purge_media": "--purge-media", "purge_data": "--purge-data",
+    "split_processes": "--split-processes",
 }
 ANSWERS = {}
 UNATTENDED = False
@@ -413,6 +418,9 @@ def parse_args(argv):
     p.add_argument("--purge-images", action="store_true")
     p.add_argument("--purge-media", action="store_true")
     p.add_argument("--purge-data", action="store_true", help="uninstall: no data archive")
+    p.add_argument("--split-processes", choices=["yes", "no"],
+                   help="controller: web and monitoring in two processes (default: no; "
+                        "an update keeps the current choice)")
     try:
         a = p.parse_args(argv)
     except SystemExit as e:
@@ -1097,22 +1105,73 @@ def install_clock_bare(dest):
     ok(t("clock_ok")) if tai == 37 else warn(t("clock_pending", v=tai))
 
 
+SYSTEMD_DIR = "/etc/systemd/system"
+# Split orchestrator: same two files as app/process_split.py (which this script cannot import:
+# it runs before the venv). tests/verif_process_split.py checks both copies of the drop-in match.
+MONITOR_UNIT = "bobistudio-monitor.service"
+SPLIT_DROPIN = "bobistudio.service.d/process-split.conf"
+SPLIT_DROPIN_TEXT = ("# Split orchestrator: the monitoring runs in bobistudio-monitor.service.\n"
+                     "# Installed and removed with it: python -m app.process_split on|off\n"
+                     "[Service]\n"
+                     "Environment=BOBI_PROCESS_ROLE=web\n")
+
+
+def _split_wanted():
+    """--split-processes yes|no; without it, an update keeps what is installed, a new install
+    stays on the single process (the split is a trial: opt in)."""
+    v = ANSWERS.get("split_processes")
+    if v in ("yes", "no"):
+        return v == "yes"
+    return (os.path.isfile(os.path.join(SYSTEMD_DIR, MONITOR_UNIT))
+            and os.path.isfile(os.path.join(SYSTEMD_DIR, SPLIT_DROPIN)))
+
+
 def install_service_bare(dest):
     _hdr(t("h_svc"))
     src = os.path.join(dest, "bobistudio.service")
     if not os.path.isfile(src):
         bail(t("e_svc", d=dest))
-    shutil.copy2(src, "/etc/systemd/system/bobistudio.service")
+    split = _split_wanted()
+    mon_src = os.path.join(dest, MONITOR_UNIT)
+    if split and not os.path.isfile(mon_src):
+        bail(t("e_svc", d=dest))
+    shutil.copy2(src, os.path.join(SYSTEMD_DIR, "bobistudio.service"))
+    mon_dst = os.path.join(SYSTEMD_DIR, MONITOR_UNIT)
+    dropin = os.path.join(SYSTEMD_DIR, SPLIT_DROPIN)
+    if split:
+        shutil.copy2(mon_src, mon_dst)
+        os.makedirs(os.path.dirname(dropin), exist_ok=True)
+        with open(dropin, "w") as f:
+            f.write(SPLIT_DROPIN_TEXT)
+    else:
+        # Monitor stopped BEFORE the web loses its role "web": never two monitoring loops.
+        if os.path.isfile(mon_dst):
+            run(["systemctl", "disable", "--now", "bobistudio-monitor"], check=False)
+        for f in (dropin, mon_dst):
+            if os.path.isfile(f):
+                os.remove(f)
     ok(t("svc_copied"))
     run(["systemctl", "daemon-reload"], check=False)
     run(["systemctl", "enable", "bobistudio"], check=False)
+    if split:
+        run(["systemctl", "enable", "bobistudio-monitor"], check=False)
+    # Web FIRST, monitor after it (both run init_db). The monitor unit is PartOf the web: this
+    # restart takes it too; the `start` only brings back one that had stopped.
     run(["systemctl", "restart", "bobistudio"], check=False)
+    if split:
+        run(["systemctl", "start", "bobistudio-monitor"], check=False)
     time.sleep(3)
     rc, state = run(["systemctl", "is-active", "bobistudio"], check=False, capture=True)
     if (state or "").strip() == "active":
         ok(t("svc_active"))
     else:
         warn(t("svc_bad", s=(state or "").strip()))
+    if split:
+        rc, state = run(["systemctl", "is-active", "bobistudio-monitor"], check=False, capture=True)
+        if (state or "").strip() == "active":
+            ok(t("svc_split"))
+        else:
+            warn(t("svc_mon_bad", s=(state or "").strip()))
 
 
 def write_build_info(dest):

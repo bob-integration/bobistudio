@@ -41,6 +41,7 @@ refuse SEC, déclaré ou mesuré — un écart y recrée la session et fige tout
 """
 
 import logging
+from .live_state import runs_in_monitor  # web role: runs in the monitor process
 import threading
 import time
 
@@ -54,6 +55,7 @@ from .episodes import EtatEpisodes as _Episodes
 _attente = _Episodes("wire_format_pending")
 
 
+@runs_in_monitor("wire_format_watch.inscrire")
 def inscrire(from_vmid, to_vmid, shm, to_type, why):
     """Note un câble posé malgré un écart de format PRÉDIT (source pas encore en service)."""
     try:
@@ -139,12 +141,14 @@ def start(interval=60):
     _started = True
 
     def _loop():
+        from . import liveness
         while True:
             try:
                 purger_episodes()
                 scan_once()
+                liveness.beat("wire-format-watch", interval)
             except Exception as e:
-                log.warning("wire_format_watch: %s", e)
+                liveness.fail("wire-format-watch", log, e)
             time.sleep(interval)
 
     threading.Thread(target=_loop, daemon=True, name="wire-format-watch").start()

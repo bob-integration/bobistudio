@@ -221,7 +221,7 @@ console.log(JSON.stringify(out));""")
         check(rt is not None and names(rt) == names(t) and out["rt2"][k] == rt,
               "aller-retour arbre → liaisons → arbre (%s) : même résultat, stable" % k)
 else:
-    print("  (node absent : contrôles de l'éditeur sautés)")
+    print("  SKIP(tool): node absent - editor checks not run")
 
 print("\n%d ok, %d en échec" % (ok, fail))
 sys.exit(1 if fail else 0)

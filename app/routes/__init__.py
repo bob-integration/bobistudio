@@ -165,6 +165,16 @@ def inject_role():
     except Exception:
         return {"control_role": "active"}
 
+
+@bp.app_context_processor
+def inject_setup_guide():
+    """`setup_guide_open` for the « Commissioning » banner of layout.html. Tolerant."""
+    try:
+        from .. import settings as st
+        return {"setup_guide_open": bool(st.get("setup_guide_open"))}
+    except Exception:
+        return {"setup_guide_open": False}
+
 def _attach_projects(containers):
     """Enrichit chaque container avec la liste des projets qui le référencent
     (via snapshot) et le projet direct (colonne project_id)."""
@@ -270,9 +280,12 @@ def _attach_fabric(containers):
 @require_perm("multiview.edit")
 def compose(vmid):
     data = request.json
+    from ..ops_journal import current_actor as _opsj_actor
+    _actor = _opsj_actor()
     def _compose():
         with verrou_vmid(vmid, op="compose"):
-            deployer_script(vmid, "multiview", data["params"], "/opt/script/main.py")
+            deployer_script(vmid, "multiview", data["params"], "/opt/script/main.py",
+                            actor=_actor)
     threading.Thread(target=_compose).start()
     return jsonify({"status": "deploiement_en_cours", "vmid": vmid})
 
@@ -427,6 +440,11 @@ def raz_executer():
     infra_vmids = {v for v, _lbl in infra}
     # Containers explicitement conservés (décochés dans le plan).
     exclude_vmids = {int(v) for v in (data.get("exclude_vmids") or [])}
+    # Journal d'exploitation : l'auteur du RAZ, résolu ICI. Le corps de la réponse est un
+    # générateur qui s'écoule APRÈS la vue, et chaque destruction part dans un thread : plus
+    # aucun contexte de requête là-bas.
+    from ..ops_journal import current_actor as _opsj_actor
+    _raz_actor = _opsj_actor()
 
     def _detruire_stream(vmid):
         """Lance detruire_container dans un thread et yield ses sous-étapes en
@@ -436,7 +454,7 @@ def raz_executer():
         def worker():
             try:
                 with verrou_vmid(vmid, op="raz-destroy"):
-                    detruire_container(vmid, progress=lambda m: q.put(m))
+                    detruire_container(vmid, progress=lambda m: q.put(m), actor=_raz_actor)
                 box["ok"] = True
             except Exception as e:
                 box["err"] = str(e)
@@ -705,12 +723,17 @@ def creer():
 
         # MTL = chemin matériel dédié (controller bâti, NMOS). Sinon = compute générique
         # (conteneur agent macvlan) → création puis déploiement par le chemin agent standard.
+        # Journal d'exploitation : l'auteur est résolu ICI, dans le fil de la requête. Les
+        # créations partent dans un thread, où le contexte Flask a disparu (cf. ops_journal).
+        from ..ops_journal import current_actor as _opsj_actor
+        _actor = _opsj_actor()
         if docker_compute.is_mtl_type(d_type):
             # 2110_io = infra LIÉE AU NŒUD, jamais rattachée à un projet (décision
             # 2026-07-05) : un project_id éventuel est ignoré sur ce chemin.
             def _creer_docker():
                 vmid = docker_driver.creer_container_docker(
-                    int(node_id), hostname=data.get("hostname"), deploy_type=d_type)
+                    int(node_id), hostname=data.get("hostname"), deploy_type=d_type,
+                    actor=_actor)
                 if vmid:
                     docker_driver.deploy_docker(vmid, d_params, type_script=d_type)
         else:
@@ -720,7 +743,7 @@ def creer():
             _au_mieux = bool(data.get("confirme_partage"))
             def _creer_docker():
                 vmid = docker_compute.creer_container_compute(
-                    int(node_id), d_type, hostname=data.get("hostname"))
+                    int(node_id), d_type, hostname=data.get("hostname"), actor=_actor)
                 if vmid:
                     if _au_mieux:
                         # « Créer au mieux » chosen above: its deployments may use the shared pool
@@ -734,12 +757,12 @@ def creer():
                         except (TypeError, ValueError):
                             pass
                     from ..deploy import deployer_script
-                    deployer_script(vmid, d_type, d_params)
+                    deployer_script(vmid, d_type, d_params, actor=_actor)
         threading.Thread(target=_creer_docker).start()
         return jsonify({"status": "creation_docker_en_cours"})
 
     return jsonify({"error": "node_id requis — un container se crée sur un nœud Docker "
-                             "(Réglages → Déploiement → Nœuds)."}), 400
+                             "(Réglages → Nœuds)."}), 400
 
 @bp.route("/api/containers/<int:vmid>", methods=["DELETE"])
 @require_perm("containers.delete")
@@ -750,9 +773,11 @@ def detruire(vmid):
     from ..audit import journal as _journal
     _journal("alert.audit.detruire_conteneur",
              cible=(db_get_container(vmid) or {}).get("hostname"), vmid=vmid, kind="deploy")
+    from ..ops_journal import current_actor as _opsj_actor
+    _actor = _opsj_actor()
     def _detruire():
         with verrou_vmid(vmid, op="destroy"):
-            detruire_container(vmid)
+            detruire_container(vmid, actor=_actor)
     threading.Thread(target=_detruire).start()
     return jsonify({"status": "destruction_en_cours", "vmid": vmid})
 
@@ -1161,9 +1186,11 @@ def restart(vmid):
         return jsonify({"ok": False, "needs_confirm": True,
                         "reason": "Redémarrage du moteur 2110 — coupure brève de TOUS les flux "
                                   "(RX, TX et consommateurs aval)."}), 409
+    from ..ops_journal import current_actor as _opsj_actor
+    _actor = _opsj_actor()
     def _restart():
         with verrou_vmid(vmid, op="restart"):
-            redemarrer_container(vmid)
+            redemarrer_container(vmid, actor=_actor)
     threading.Thread(target=_restart).start()
     return jsonify({"status": "redemarrage_en_cours", "vmid": vmid})
 
@@ -1197,9 +1224,11 @@ def recreate(vmid):
                         "reason": "Recréation du conteneur — coupure de quelques secondes le "
                                   "temps du retrait et du redéploiement du script."}), 409
 
+    from ..ops_journal import current_actor as _opsj_actor
+    _actor = _opsj_actor()
     def _recreate():
         with verrou_vmid(vmid, op="recreate"):
-            docker_compute.recreer_compute(vmid)
+            docker_compute.recreer_compute(vmid, actor=_actor)
     threading.Thread(target=_recreate, daemon=True).start()
     return jsonify({"ok": True, "status": "recreation_en_cours", "vmid": vmid})
 
@@ -1291,10 +1320,12 @@ def config_snapshots_restore(vmid, sid):
             and not bool((request.json or {}).get("confirm")):
         return jsonify({"ok": False, "needs_confirm": True,
                         "reason": "Redéploiement du moteur 2110 — coupure brève de TOUS les flux."}), 409
+    from ..ops_journal import current_actor as _opsj_actor
+    _actor = _opsj_actor()
     def _apply():
         from ..deploy import deployer_script
         with verrou_vmid(vmid, op="cfgsnap"):
-            deployer_script(vmid, t, params)
+            deployer_script(vmid, t, params, actor=_actor)
     threading.Thread(target=_apply).start()
     return jsonify({"status": "en_cours"})
 
@@ -1401,6 +1432,8 @@ def deploy(vmid):
              cible=(db_get_container(vmid) or {}).get("hostname"), vmid=vmid, kind="deploy",
              params=({"t": type_, "version": version} if version else {"t": type_}))
     _auteur = (current_user() or {}).get("id")
+    from ..ops_journal import current_actor as _opsj_actor
+    _actor = _opsj_actor()
     def _deploy():
         # Un thread n'hérite ni de la session ni du thread-local : on repose l'auteur nous-mêmes,
         # sinon l'écriture serait attribuée à « la machine » et la garde de révision laisserait
@@ -1409,7 +1442,7 @@ def deploy(vmid):
         poser_auteur(_auteur)
         with verrou_vmid(vmid, op="deploy"):
             deployer_script(vmid=vmid, type_script=type_, params=params,
-                            script_path=_path, version=version)
+                            script_path=_path, version=version, actor=_actor)
     threading.Thread(target=_deploy).start()
     return jsonify({"status": "deploiement_en_cours", "vmid": vmid})
 
@@ -1781,9 +1814,11 @@ def container_control_action(vmid, action):
                 log.warning("control/%s: NMOS refresh failed: %s", action, _e)
         threading.Thread(target=_refresh_wiring, daemon=True).start()
     if not hot_ok:
+        from ..ops_journal import current_actor as _opsj_actor
+        _actor = _opsj_actor()
         def _redeploy():
             with verrou_vmid(vmid, op="plugin-action-redeploy"):
-                deployer_script(vmid, t, new_params)
+                deployer_script(vmid, t, new_params, actor=_actor)
         threading.Thread(target=_redeploy, daemon=True).start()
         return jsonify({"status": "deploiement_en_cours", "vmid": vmid, **extra})
     return jsonify({"status": "bascule_a_chaud", "vmid": vmid, **extra})

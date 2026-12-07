@@ -103,14 +103,17 @@ PTP_UNLOCK_ERR_S = 30.0   # setting ptp_unlock_err_s
 # « ça clignote ».
 PTP_RELOCK_STABLE_S = 30.0  # setting ptp_relock_stable_s
 
-# ── QUALITÉ du servo, distincte de la DISPONIBILITÉ de l'horloge ────────────────────────────────
-# `clock_ok` (donc l'alarme ci-dessus) répond « y a-t-il une référence de temps ». Le verrou servo
-# STRICT de libmtl, lui, répond « le servo tient-il sous 100 ns en continu » — une question de
-# QUALITÉ. Elle n'était pas posable jusqu'au 2026-08-30 : l'asservissement en fréquence du PHC
-# n'était pas compilé, le verrou ne s'armait JAMAIS, et une alarme dessus aurait hurlé en
-# permanence sur tout le parc. Depuis le correctif il tient — il devient donc le premier
-# indicateur de DÉGRADATION d'horloge du produit, là où on ne savait signaler que l'absence.
-_servo_loose_since = {}   # (node_id, network_id) → time.time() du passage locked→False
+# ── Servo QUALITY, distinct from clock AVAILABILITY ─────────────────────────────────────────────
+# `clock_ok`, and the alarm above it, answers "is there a time reference at all". This one answers
+# "how good is it" — the first clock DEGRADATION indicator of the product, where we could only ever
+# report an absence.
+#
+# ⚠ IT IS DERIVED FROM THE MEASUREMENT, NOT FROM libmtl's FLAG (changed 2026-11-09). It used to be
+# driven by `locked`, on the strength of the 2026-08-30 finding that the strict lock does arm once
+# the PHC frequency servo is compiled in. True, but it never DISARMS: `locked` is a ratchet (see
+# PTP_SERVO_OFFSET_NS). Measured on node 34 over 25 h: the clock was degraded 49.1 % of the time
+# and this alarm fired ONCE. A health verdict must come from `offset_ns`/`path_delay_ns`.
+_servo_loose_since = {}   # (node_id, network_id) → time.time() when servo_ok went false
 _servo_alerted     = set()
 # 600 s : très au-dessus de la convergence au démarrage (1 à 2 min mesurées), pour qu'un
 # déploiement ne déclenche jamais l'alarme. C'est une dégradation DURABLE qu'on veut voir, pas une
@@ -296,9 +299,60 @@ def clock_ok(d):
 _clock_ok = clock_ok      # alias interne historique
 
 
+# Strict-lock threshold, in nanoseconds, above which the servo is called DEGRADED. libmtl's own
+# `locked` flag cannot serve here: it is a RATCHET — set true once the max delta stays under 100 ns
+# over 100 samples, and set false ONLY when the port is (re)initialised (mt_ptp.c:1417). No code
+# path clears it on degradation, so `status_from_engine`, which copies it verbatim, is structurally
+# blind. Measured on node 34, 17 144 samples over 25 h (2026-11-09): |offset| median 25 ns and path
+# delay 154 ns OUTSIDE an episode, against 2.55 ms and 2.83 ms DURING one. Four orders of magnitude
+# apart, so 1 us separates the two populations without ambiguity. The quality verdict is therefore
+# DERIVED from the measurement, never read from the flag.
+PTP_SERVO_OFFSET_NS = 1000  # setting ptp_servo_offset_ns
+
+
+def _fmt_ns(v):
+    """Nanoseconds as a readable magnitude (ns / us / ms / s). The episodes measured on node 34 span
+    from 154 ns to 60 s, so a single unit makes the message unreadable at one end or the other."""
+    v = abs(int(v))
+    for limit, unit, div in ((1000, "ns", 1), (1000000, "us", 1000),
+                             (1000000000, "ms", 1000000)):
+        if v < limit:
+            return "%g %s" % (round(v / div, 1), unit)
+    return "%g s" % round(v / 1000000000.0, 2)
+
+
+def _servo_offset_threshold():
+    """PTP_SERVO_OFFSET_NS, overridable per installation. An unreadable or absurd setting falls back
+    to the default rather than disabling the verdict."""
+    from .database import db_get_setting
+    try:
+        v = int(db_get_setting("ptp_servo_offset_ns", PTP_SERVO_OFFSET_NS) or PTP_SERVO_OFFSET_NS)
+    except (TypeError, ValueError):
+        return PTP_SERVO_OFFSET_NS
+    return v if v > 0 else PTP_SERVO_OFFSET_NS
+
+
+def servo_ok(d, seuil_ns=PTP_SERVO_OFFSET_NS):
+    """Is the servo holding, on a node whose PTP is served by the engine?
+
+    QUALITY, not availability — `clock_ok` answers the latter. Judged on the measured |offset|,
+    because libmtl's `locked` never comes back false (see PTP_SERVO_OFFSET_NS).
+
+    Returns True when nothing allows a verdict: a ptp4l node (where `locked` IS the availability
+    criterion, already judged by `clock_ok`), and missing telemetry. An absent measurement is not a
+    degradation, and alarming on it would report the probe instead of the clock.
+    """
+    if not d.get("engine_ptp"):
+        return True
+    off = d.get("offset_ns")
+    if off is None:
+        return True
+    return abs(int(off)) <= int(seuil_ns)
+
+
 # Types d'événement d'ESCALADE (horloge perdue) dans le journal ptp_events ; le retour à la normale
 # est journalisé en `clock_ok`. Ce vocabulaire est relu au boot par _seed_escalade_depuis_journal.
-_ESCALADE_TYPES = ("holdover", "clock_absent", "no_gm")
+_ESCALADE_TYPES = ("holdover", "clock_absent", "no_gm", "no_master")
 
 
 def _clock_fault(d):
@@ -322,6 +376,14 @@ def _clock_fault(d):
                     d.get("error") or "moteur muet sur :8080"),
                 "alert.ptp.horloge_absente_client_absent",
                 {"e": d.get("error") or "moteur muet sur :8080"})
+    # BMCA active: no qualified master on any port. libmtl writes nothing and the clock keeps the
+    # last frequency it was given — a holdover, but one we can NAME: both legs went silent.
+    _b = d.get("bmca") or {}
+    if _b.get("mode") == "active" and _b.get("slave_port") is None:
+        return ("no_master",
+                "aucun maître qualifié sur aucun port — holdover, l'horloge garde sa dernière "
+                "fréquence",
+                "alert.ptp.sans_maitre", {})
     if not d.get("grandmaster_id"):
         return ("no_gm", "aucun grandmaster annoncé — horloge en roue libre",
                 "alert.ptp.aucun_grandmaster", {})
@@ -401,7 +463,17 @@ def _detect_ptp_events(node, s):
             "locked":         bool(d.get("locked")),
             # Critère d'ALARME (≠ `locked` brut sur un nœud à PTP moteur) — cf. _clock_ok.
             "clock_ok":       _clock_ok(d),
+            # QUALITY verdict, derived from the measured offset — cf. servo_ok.
+            "servo_ok":       servo_ok(d, _servo_offset_threshold()),
             "ptp4l_running":  bool(d.get("ptp4l_running")),
+            # Where the grandmaster id comes from: the BMCA's Announce body, or libmtl's immediate
+            # master. A change of SOURCE is not a change of grandmaster (cf. status_from_engine).
+            "gm_source":      d.get("grandmaster_source"),
+            "bmca_mode":      (d.get("bmca") or {}).get("mode"),
+            "bmca_master":    ((d.get("bmca") or {}).get("slave_port"),
+                               (d.get("bmca") or {}).get("parent")),
+            "bmca_ports":     (d.get("bmca") or {}).get("ports") or [],
+            "bmca_agrees":    (d.get("bmca") or {}).get("agrees"),
         }
         prev = _ptp_event_state.get(key)
         if prev is None:
@@ -468,7 +540,49 @@ def _detect_ptp_events(node, s):
                 ev(ifn, "port_state", f"{ifn} : {old} → —", "warning",
                    alert_key="alert.ptp.port_etat_change",
                    alert_params={"ifn": ifn, "old": old, "new": "—"})
-        if cur["grandmaster_id"] != prev["grandmaster_id"]:
+        # ── BMCA: which port follows which master (engine images with patch_ptp_bmca_*) ──
+        # Nominal is port 0: with the same grandmaster on both legs, the BMCA ties on the receiving
+        # port. Following through another port means the red leg lost its master, or a better one
+        # appeared elsewhere: a WARNING in active mode (redundancy is gone), closed when port 0
+        # returns. In shadow mode the choice drives nothing, so it is only journaled. No master at
+        # all is the clock episode below (`no_master`), not a change of master.
+        _bm_old, _bm_new = prev.get("bmca_master") or (None, None), cur["bmca_master"]
+        # Shadow mode: no qualified master on any port means no Announce for 3 intervals, the
+        # IEEE 1588 receipt timeout, on every port. libmtl does not act on Announces and may still
+        # be syncing, so this is not the clock episode: a WARNING of its own, closed by the next
+        # master (`maitre_nominal` below). Active mode has the clock episode (`no_master`).
+        if cur["bmca_mode"] == "shadow" and _bm_old[0] is not None and _bm_new[0] is None:
+            ev(None, "bmca_master", "BMCA ombre : aucun maître qualifié sur aucun port", "warning",
+               alert_key="alert.ptp.announce_perdus")
+        if _bm_new != _bm_old and _bm_new[0] is not None:
+            def _port_txt(idx):
+                """The interface name when the engine published it, else the port index."""
+                for p in cur["bmca_ports"]:
+                    if p.get("port") == idx and p.get("iface"):
+                        return p["iface"] + (" (%s)" % p["leg"] if p.get("leg") else "")
+                return "port %s" % idx
+            _old_txt = ("%s, %s" % (_port_txt(_bm_old[0]), _bm_old[1])) if _bm_old[0] is not None else "—"
+            _new_txt = "%s, %s" % (_port_txt(_bm_new[0]), _bm_new[1])
+            if cur["bmca_mode"] == "active" and _bm_new[0] != 0:
+                ev(None, "bmca_master", f"maître PTP : {_old_txt} → {_new_txt}", "warning",
+                   alert_key="alert.ptp.maitre_change",
+                   alert_params={"port": _port_txt(_bm_new[0]), "old": _old_txt, "new": _new_txt})
+            else:
+                ev(None, "bmca_master",
+                   f"maître PTP{'' if cur['bmca_mode'] == 'active' else ' (BMCA ombre)'} : "
+                   f"{_old_txt} → {_new_txt}", "info",
+                   alert_key="alert.ptp.maitre_nominal",
+                   alert_params={"port": _port_txt(_bm_new[0]), "new": _new_txt})
+        # Shadow mode exists to catch this: libmtl follows a master the BMCA would not choose.
+        # Journal only — it is a finding for the BMCA rollout, not an operator alarm.
+        if (cur["bmca_mode"] == "shadow" and cur["bmca_agrees"] is not None
+                and prev.get("bmca_agrees") is not None and cur["bmca_agrees"] != prev["bmca_agrees"]):
+            ev(None, "bmca_agree",
+               "BMCA ombre : libmtl suit le maître que choisirait le BMCA" if cur["bmca_agrees"]
+               else "BMCA ombre : libmtl suit un autre maître que celui que choisirait le BMCA",
+               "info")
+        if (cur["grandmaster_id"] != prev["grandmaster_id"]
+                and cur["gm_source"] == prev.get("gm_source")):
             ev(None, "grandmaster",
                f"grandmaster : {prev['grandmaster_id'] or '—'} → {cur['grandmaster_id'] or '—'}", "warning",
                alert_key="alert.ptp.grandmaster_change",
@@ -514,7 +628,11 @@ def _detect_ptp_events(node, s):
         # l'échantillon, le chronomètre repartait de zéro à chaque battement.
         if key in _episode_ouvert:
             t0 = _unlocked_since.setdefault(key, time.time())
-            if key not in _unlock_alerted:
+            # Not while the clock is back and only waiting for `ptp_relock_stable_s`: escalating then
+            # announced a 30 s holdover for a 5 s episode (node 34, 2026-11-11). The chronometer
+            # still runs from the episode start, so a clock that keeps dropping out escalates at
+            # its next bad sample.
+            if key not in _unlock_alerted and not cur["clock_ok"]:
                 from .database import db_get_setting
                 try:
                     seuil = float(db_get_setting("ptp_unlock_err_s", PTP_UNLOCK_ERR_S) or PTP_UNLOCK_ERR_S)
@@ -536,10 +654,10 @@ def _detect_ptp_events(node, s):
             _servo_loose_since.pop(key, None)
             _servo_alerted.discard(key)
         else:
-            # ── QUALITÉ : référence PRÉSENTE mais servo non convergé, durablement ────────────
-            # Uniquement sur un nœud à PTP MOTEUR : sur un nœud ptp4l, `locked` EST le critère de
-            # disponibilité (déjà traité au-dessus), et le juger deux fois ferait doublon.
-            if d.get("engine_ptp") and not cur["locked"]:
+            # ── QUALITY: reference PRESENT but the measured offset is out of bounds, durably ──
+            # Engine-PTP nodes only: on a ptp4l node `locked` IS the availability criterion, already
+            # judged above, and judging it twice would double-report.
+            if d.get("engine_ptp") and not cur["servo_ok"]:
                 t0s = _servo_loose_since.setdefault(key, time.time())
                 if key not in _servo_alerted:
                     from .database import db_get_setting
@@ -550,18 +668,21 @@ def _detect_ptp_events(node, s):
                         seuil_s = PTP_SERVO_WARN_S
                     durs = time.time() - t0s
                     if durs >= seuil_s:
+                        _off = abs(int(d.get("offset_ns") or 0))
                         ev(None, "servo_loose",
-                           "servo PTP non convergé depuis %d s (verrou strict < 100 ns non tenu) — "
-                           "l'horloge reste utilisable, sa PRÉCISION se dégrade" % int(durs),
+                           "servo PTP dégradé depuis %d s (écart mesuré %s, seuil %s) — "
+                           "l'horloge reste utilisable, sa PRÉCISION se dégrade"
+                           % (int(durs), _fmt_ns(_off), _fmt_ns(_servo_offset_threshold())),
                            "warning",
-                           alert_key="alert.ptp.servo_non_converge",
+                           alert_key="alert.ptp.servo_degrade",
                            alert_params={"nname": nname, "net": net_name or net_id,
-                                         "dur": int(durs)})
+                                         "dur": int(durs), "off": _fmt_ns(_off),
+                                         "seuil": _fmt_ns(_servo_offset_threshold())})
                         _servo_alerted.add(key)
             else:
                 if key in _servo_alerted:
-                    ev(None, "servo_loose", "servo PTP reconvergé (verrou strict tenu)", "info",
-                       alert_key="alert.ptp.servo_reconverge",
+                    ev(None, "servo_loose", "servo PTP revenu dans le seuil", "info",
+                       alert_key="alert.ptp.servo_rentre",
                        alert_params={"nname": nname, "net": net_name or net_id})
                 _servo_loose_since.pop(key, None)
                 _servo_alerted.discard(key)
@@ -581,41 +702,48 @@ def _detect_ptp_events(node, s):
 def _sampler_loop():
     """Thread de fond : échantillonne status() de CHAQUE nœud dont le PTP est activé (par-nœud)."""
     global _last_flush
+    from . import liveness
     from . import settings as st
     from .database import db_get_nodes
+
+    def _one(node):
+        """One node's sample. An exception here skips this node only (liveness.each)."""
+        nid  = node.get("id")
+        host = node.get("host")
+        if nid is None or not host:
+            return
+        # Nœud full-PF DPDK : ptp_enabled est OFF sur le port vfio (pas de ptp4l), mais le
+        # moteur porte un PTP interne → l'échantillonner quand même (sinon panneau vide).
+        _dpdk = False
+        try:
+            from . import docker_driver
+            _dpdk = docker_driver._has_dpdk_pf(node)
+        except Exception:
+            _dpdk = False
+        if not _dpdk and not st.setting_for("ptp_enabled", nid):
+            return
+        # status_for_node = chemin multi-NIC si le nœud a des groupes PTP
+        # (node_interfaces), sinon repli mono. Dict plat dans les deux cas.
+        s = status_for_node(nid, host, int(st.setting_for("ptp_domain", nid) or 0))
+        with _history_lock:
+            _last_status[int(nid)] = {**s, "t": time.time()}
+        record_sample(nid, s)
+        try:
+            _detect_ptp_events(node, s)
+        except Exception as e:
+            liveness.fail("ptp-sampler", log, e)
+
     while True:
         try:
-            for node in db_get_nodes() or []:
-                nid  = node.get("id")
-                host = node.get("host")
-                if nid is None or not host:
-                    continue
-                # Nœud full-PF DPDK : ptp_enabled est OFF sur le port vfio (pas de ptp4l), mais le
-                # moteur porte un PTP interne → l'échantillonner quand même (sinon panneau vide).
-                _dpdk = False
-                try:
-                    from . import docker_driver
-                    _dpdk = docker_driver._has_dpdk_pf(node)
-                except Exception:
-                    _dpdk = False
-                if not _dpdk and not st.setting_for("ptp_enabled", nid):
-                    continue
-                # status_for_node = chemin multi-NIC si le nœud a des groupes PTP
-                # (node_interfaces), sinon repli mono. Dict plat dans les deux cas.
-                s = status_for_node(nid, host, int(st.setting_for("ptp_domain", nid) or 0))
-                with _history_lock:
-                    _last_status[int(nid)] = {**s, "t": time.time()}
-                record_sample(nid, s)
-                try:
-                    _detect_ptp_events(node, s)
-                except Exception as e:
-                    log.debug("ptp events detect: %s", e)
+            done, failed = liveness.each("ptp-sampler", db_get_nodes() or [], _one, log=log)
             # Flush périodique du ring 24 h (pas à chaque échantillon)
             if time.time() - _last_flush >= STATS_FLUSH_S:
                 _flush_stats()
                 _last_flush = time.time()
+            if liveness.completed(done, failed):
+                liveness.beat("ptp-sampler")
         except Exception as e:
-            log.debug("ptp sampler: %s", e)
+            liveness.fail("ptp-sampler", log, e)
         time.sleep(SAMPLE_INTERVAL_S)
 
 
@@ -1587,23 +1715,15 @@ def refclk_for_host(host, domain=None):
 
 
 def refclk_from_engine(ip, domain=None):
-    """Ligne a=ts-refclk:ptp (+ a=mediaclk) LUE DU MOTEUR (:8080 champ `ptp`) — repli quand le ptp4l
-    kernel est absent (socle full-PF DPDK : le PTP est DANS libmtl, `pmc` ne voit rien → refclk_for_host
-    renvoie ''). Le contrôleur relaie le grandmaster VU par le PTP interne (gm_identity déjà au format
-    SDP AA-BB-…-HH, domain). '' si le GM est inconnu (aucun Announce) ou le moteur injoignable.
-    Cachée par ip (TTL commun).
+    """The a=ts-refclk:ptp line (+ a=mediaclk) READ FROM THE ENGINE (:8080, `ptp` block): the
+    fallback when there is no kernel ptp4l (full-PF DPDK node: PTP runs inside libmtl, `pmc` sees
+    nothing, refclk_for_host returns ''). '' when the grandmaster is not known for sure, or the
+    engine does not answer. Cached per ip (common TTL).
 
-    ★ NE PAS GATER SUR `locked` : c'est le lock SERVO STRICT de libmtl (delta BRUT < 100 ns en
-    continu). Il ne se déclenchait JAMAIS tant que l'asservissement en fréquence du PHC n'était pas
-    compilé (corrigé le 2026-08-30, il s'arme désormais) — mais le SDP annonce une RÉFÉRENCE
-    d'horloge, pas un certificat de convergence : le gater sur un seuil de qualité priverait de
-    `a=ts-refclk` un moteur en cours de convergence, pourtant parfaitement légitime à émettre. Gater
-    dessus rendait la ligne TOUJOURS vide sur tout le parc DPDK : les SDP TX partaient SANS
-    `a=ts-refclk`, donc NON CONFORMES ST 2110-10, et un récepteur strict (EVS Neuron) refusait de
-    s'abonner alors que le flux arrivait bien. Le SDP annonce la RÉFÉRENCE d'horloge, pas la
-    précision du servo — même règle que `pmc GET PARENT_DATA_SET`, et même piège que celui déjà
-    corrigé côté patch libmtl (gate `master_initialized`, pas `locked`). Le critère est donc :
-    grandmaster CONNU (Announce reçu)."""
+    NOT gated on `locked`, libmtl's strict servo lock: the SDP announces a clock REFERENCE, not a
+    convergence certificate. Gating on it left every DPDK SDP without a=ts-refclk, so not ST 2110-10
+    compliant, and a strict receiver (EVS Neuron) refused to subscribe. The criterion is a KNOWN
+    grandmaster — see below for why "known" means the BMCA's reading of the Announce body."""
     if not ip:
         return ""
     from . import settings as st
@@ -1614,28 +1734,28 @@ def refclk_from_engine(ip, domain=None):
         if ent and now - ent[1] < REFCLK_TTL_S:
             return ent[0]
     line = ""
-    # ★★ DÉSACTIVÉ (2026-07-28) — `gm_identity` publié par le moteur N'EST PAS le grandmaster.
-    # Le patch libmtl (plugins/2110_io/docker/patch_ptp_gm_export.py:53) exporte
-    # `ptp->master_port_id.clock_identity`, c'est-à-dire la `sourcePortIdentity` de l'en-tête
-    # Announce = le MAÎTRE IMMÉDIAT. Dès qu'une horloge de frontière est dans le chemin — le cas
-    # normal en broadcast — c'est le BC qu'on annonce, pas le GM. Mesuré en prod : le Nexus est BC
-    # (identité 4c:77:6d:ff:fe:fb:c6:03) et relaie le vrai GM 00:09:0d:ff:fe:01:14:d9 ; nos SDP
-    # annonçaient le premier. Un récepteur strict (EVS Neuron) compare cette identité à SA
-    # référence, ne la reconnaît pas, et REFUSE le flux — en le recevant parfaitement par ailleurs
-    # (aucune perte, pacing indifférent, narrow comme wide).
-    # Annoncer une référence FAUSSE est pire que n'en annoncer aucune : sans la ligne, le récepteur
-    # accepte (comportement d'avant ce correctif, vérifié) ; avec une identité étrangère, il rejette.
-    # Réactiver UNIQUEMENT quand le patch exportera le `grandmasterIdentity` du CORPS de l'Announce.
-    return line
+    # Disabled from 2026-07-28 to 2026-11-11: libmtl's `gm_identity` is NOT the grandmaster. The
+    # gm_export patch publishes `master_port_id.clock_identity`, the sourcePortIdentity of the
+    # Announce HEADER = the immediate master. With a boundary clock in the path — the normal case
+    # in broadcast — that is the BC: measured in production, the Nexus (BC) was announced in place
+    # of the real GM it relays. A strict receiver (EVS Neuron) compares the identity with ITS
+    # reference and refuses the stream it otherwise receives perfectly. A wrong reference is worse
+    # than none: without the line, that receiver accepts.
+    #
+    # Re-enabled on the grandmasterIdentity of the Announce BODY, published by the BMCA block
+    # (patch_ptp_bmca_shadow), and only while libmtl follows the master the BMCA chose (`agrees`):
+    # otherwise the clock may run on another grandmaster than the one we would announce. An image
+    # without the BMCA block keeps giving no line, as before.
     try:
         import requests
         r = requests.get(f"http://{ip}:8080", timeout=2)
         ptp = (r.json() or {}).get("ptp") if r.status_code == 200 else None
-        if ptp and ptp.get("gm_identity"):
+        b = _bmca_view(ptp)
+        if b and b["slave_port"] is not None and b["agrees"] and b["gm_identity_sdp"]:
             dom = int(domain if domain is not None
                       else (ptp.get("domain") if ptp.get("domain") is not None
                             else (st.get("ptp_domain") or 127)))
-            line = (f"a=ts-refclk:ptp=IEEE1588-2008:{ptp['gm_identity']}:{dom}\r\n"
+            line = (f"a=ts-refclk:ptp=IEEE1588-2008:{b['gm_identity_sdp']}:{dom}\r\n"
                     f"a=mediaclk:direct=0\r\n")
     except Exception as e:
         log.debug("refclk_from_engine(%s): %s", ip, e)
@@ -1653,6 +1773,13 @@ def refclk_from_engine(ip, domain=None):
 # clés) + `engine_ptp=True` (l'UI affiche « PTP moteur (libmtl) » au lieu de « ptp4l inactif »).
 _engine_status_cache = {}          # node_id → (status_dict, ts)
 ENGINE_STATUS_TTL_S  = 3.0         # < SAMPLE_INTERVAL_S : le sampler relit une valeur fraîche
+# A FROZEN reference is declared once the engine's last accepted Sync/Delay exchange is older than
+# this (`exchange_age_s`, patch_ptp_offset_getter). A direct measurement: it grows from the first
+# missing exchange. 3 s = 24 missed exchanges at the ST 2059-2 default rate (8/s), 3 at 1/s.
+# Inferring the stop from null per-window stats instead, as before, either false-alarmed (a
+# publication right after libmtl's 10 s stats clear, 67 times in 24 h on node 34, 2026-11-11) or
+# had to wait over a whole window.
+ENGINE_EXCHANGE_TIMEOUT_S = 3.0
 
 
 def _find_node_engine(node_id):
@@ -1686,6 +1813,49 @@ def _norm_gm_id(raw):
     return s.upper() or None
 
 
+def _bmca_ports(ptp, pair_roles=None):
+    """Engine port index → {"iface", "leg"}: the engine publishes the interface of each libmtl port
+    (`ptp.port_ifaces`, in port order) and the node's interfaces say which leg each one is
+    (`pair_role` red/blue). `leg` is None when the interface carries no pair role."""
+    out = []
+    for i, ifn in enumerate((ptp or {}).get("port_ifaces") or []):
+        out.append({"port": i, "iface": ifn, "leg": (pair_roles or {}).get(ifn)})
+    return out
+
+
+def _bmca_view(ptp, pair_roles=None):
+    """The engine's BMCA block (`ptp.bmca_shadow`, patch_ptp_bmca_shadow + _active), flattened, or
+    None on an image without it. Images built before patch_ptp_bmca_active publish no `mode`: they
+    are shadow-only. `gm_identity` is the grandmasterIdentity of the Announce BODY — the real
+    grandmaster — where libmtl's own `gm_identity` is its immediate master (a boundary clock as soon
+    as there is one, cf. refclk_from_engine)."""
+    b = (ptp or {}).get("bmca_shadow")
+    if not isinstance(b, dict):
+        return None
+    slave = b.get("slave_port")
+    return {
+        "mode":           b.get("mode") or "shadow",
+        "slave_port":     slave if isinstance(slave, int) else None,
+        "writer_port":    b.get("writer_port"),
+        "parent":         b.get("parent"),
+        "gm_identity":    _norm_gm_id(b.get("gm_identity")),
+        "gm_identity_sdp": b.get("gm_identity") or None,
+        "clock_class":    b.get("clock_class"),
+        "steps_removed":  b.get("steps_removed"),
+        "agrees":         b.get("agrees"),
+        "changes":        b.get("changes"),
+        "writer_changes": b.get("writer_changes"),
+        "qualified":      b.get("qualified"),
+        # Why this master: the criterion between the elected one and the runner-up, computed by
+        # the engine's own comparison (null: no election, a single qualified master or none).
+        "decided_by":     b.get("decided_by"),
+        "candidates":     [dict(c, gm_identity=_norm_gm_id(c.get("gm_identity")))
+                           for c in (b.get("candidates") or []) if isinstance(c, dict)],
+        "truncated":      bool(b.get("truncated")),
+        "ports":          _bmca_ports(ptp, pair_roles),
+    }
+
+
 def status_from_engine(node_id):
     """Statut PTP d'un nœud DPDK LU DU MOTEUR 2110_io (:8080 bloc `ptp`). Renvoie un dict PLAT
     compatible status()/status_multi (mêmes clés + `domains`), avec `engine_ptp=True` et
@@ -1705,9 +1875,12 @@ def status_from_engine(node_id):
     from .database import db_get_node_interfaces
     # Réseaux média portés par un port DPDK (une entrée `domains` par réseau).
     net_ids = []
+    pair_roles = {}             # ifname → red/blue, to name the BMCA's ports by their leg
     for r in db_get_node_interfaces(node_id) or []:
         if r.get("role") != "media2110":
             continue
+        if r.get("ifname") and r.get("pair_role") in ("red", "blue"):
+            pair_roles[r["ifname"]] = r["pair_role"]
         if (r.get("pmd") or "").strip().lower() != "dpdk":
             continue
         nid = r.get("media_network_id")
@@ -1753,6 +1926,14 @@ def status_from_engine(node_id):
     raw_delta = ptp.get("raw_delta_ns") if ptp else None       # delta brut (diagnostic du lock strict)
     gm        = _norm_gm_id(ptp.get("gm_id") or ptp.get("gm_identity")) if ptp else None
     eng_dom   = ptp.get("domain") if ptp else None
+    bmca      = _bmca_view(ptp, pair_roles)
+    # The grandmaster is the one the BMCA read from the Announce BODY, when libmtl follows that
+    # same master (`agrees`). Otherwise, or on an image without the BMCA block, it stays libmtl's
+    # immediate master, the only identity available — a boundary clock as soon as there is one.
+    parent_id = gm
+    gm_source = "engine_parent" if gm else None
+    if bmca and bmca["slave_port"] is not None and bmca["agrees"] and bmca["gm_identity"]:
+        gm, gm_source = bmca["gm_identity"], "bmca_announce"
 
     # ★★ RÉFÉRENCE FIGÉE — le verrouillage se PROUVE, il ne se déclare pas.
     #
@@ -1769,8 +1950,19 @@ def status_from_engine(node_id):
     # Pas de faux positif au démarrage : avant le premier échange, ces deux valeurs sont également
     # absentes — et « pas encore verrouillé » est alors la vérité, pas une alerte abusive.
     # Le VERDICT ne se discute pas : sans échange, pas de verrouillage à annoncer.
-    servo_inactif = ptp is not None and raw_delta is None and mpd_ns is None
+    # Images with `exchange_age_s` say how long ago the last exchange was; null before the first
+    # one, which is "not locked yet", not a frozen reference. Older images: neither value at all.
+    if ptp is not None and "exchange_age_s" in ptp:
+        _age = ptp.get("exchange_age_s")
+        servo_inactif = isinstance(_age, (int, float)) and _age > ENGINE_EXCHANGE_TIMEOUT_S
+    else:
+        servo_inactif = ptp is not None and raw_delta is None and mpd_ns is None
     if servo_inactif:
+        locked = synced = False
+    # BMCA active with no qualified master on any port: nobody writes the clock, whatever values
+    # the engine still holds from its last exchange. The flag says it, no need to infer it.
+    no_master = bool(bmca and bmca["mode"] == "active" and bmca["slave_port"] is None)
+    if no_master:
         locked = synced = False
     # Le MESSAGE, lui, dépend de ce qu'on sait par ailleurs. Avec un grandmaster connu, on a reçu
     # des Announce puis on a cessé : c'est une référence figée. Sans grandmaster, on n'a jamais
@@ -1784,9 +1976,15 @@ def status_from_engine(node_id):
         error = "moteur 2110_io introuvable"
     elif ptp is None:
         error = "PTP moteur indisponible (:8080)"
+    elif no_master:
+        error = ("PTP moteur : aucun maître qualifié sur aucun port (BMCA) — holdover, l'horloge "
+                 "garde sa dernière fréquence.")
     elif reference_figee:
+        _age = (ptp or {}).get("exchange_age_s")
         error = ("PTP moteur : référence FIGÉE — aucun échange de synchronisation "
-                 "(ni delta brut ni mean path delay). L'horloge tourne en marche libre.")
+                 + (f"depuis {_age:.0f} s" if isinstance(_age, (int, float))
+                    else "(ni delta brut ni mean path delay)")
+                 + ". L'horloge tourne en marche libre.")
     elif not gm:
         error = "PTP moteur : en attente d'un grandmaster (non verrouillé)"
     else:
@@ -1811,6 +2009,9 @@ def status_from_engine(node_id):
         "offset_ns":      offset_ns,
         "mean_path_delay_ns": mpd_ns,
         "grandmaster_id": gm,
+        "grandmaster_source": gm_source,
+        "parent_id":      parent_id,
+        "bmca":           bmca,
         "locked":         locked,
         "synced":         synced,
         # Y a-t-il un client PTP DU TOUT (bloc `ptp` publié par le moteur) et combien de sessions le
@@ -1835,6 +2036,9 @@ def status_from_engine(node_id):
         "offset_ns":       offset_ns,
         "mean_path_delay_ns": mpd_ns,
         "grandmaster_id":  gm,
+        "grandmaster_source": gm_source,
+        "parent_id":       parent_id,
+        "bmca":            bmca,
         "locked":          locked,
         "synced":          synced,
         "engine_ptp_client": bool(ptp),
@@ -2019,3 +2223,10 @@ def civil_clock_params(vmid):
     except Exception:
         pass
     return out
+
+
+# Shared with the web process (app/live_state.py): filled by the sampler, read by the routes.
+from . import live_state as _live_state                                       # noqa: E402
+
+_live_state.share(globals(), "ptp", ("_last_status", "_history", "_net_history"))
+_live_state.share(globals(), "ptp_stats", ("_stats_history", "_net_stats"), period_s=30.0)

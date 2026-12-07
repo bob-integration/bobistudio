@@ -731,7 +731,10 @@ Test : `tests/verif_disques_noeud.py` (faux système, aucun effet de bord).
   "resources": { "cpu_pct": 14.0, "mem_used_mb": 8192, "mem_total_mb": 65536 },
   "machine": {                                                  // inventaire (ajout 0.30.2)
     "vendor": "HP", "product": "HP Z8 G4 Workstation", "cpu_model": "Intel(R) Xeon(R) Gold 6230R CPU @ 2.10GHz",
-    "cores": 26, "threads": 52, "sockets": 1, "gpus": ["Quadro RTX 4000"]
+    "cores": 26, "threads": 52, "sockets": 1, "gpus": ["Quadro RTX 4000"],
+    "cards": [ { "pci": "0000:3b:00", "kind": "nic2110", "vendor": "0x8086", "device": "0x159b",
+                 "subsystem": "0x0003", "driver": "ice", "ports": ["ens1f0np0", "ens1f1np1"] } ],  // 0.32.10
+    "decklink": [ { "model": "DeckLink Duo 2", "id": "A1B2C3D4" } ]                            // 0.32.10
   },
   "sensors": {                                                  // hwmon (ajout 0.12.0)
     "temps": [ { "chip": "coretemp", "label": "Package id 0", "c": 52.0 } ],
@@ -765,6 +768,13 @@ Test : `tests/verif_disques_noeud.py` (faux système, aucun effet de bord).
   `l3_domains` ; si resctrl est monté, ce que le noyau accorde : `groups`, `min_ways`,
   `io_shared_mask` (parts partagées avec les E/S des cartes), `bw_step_pct`, `bw_min_pct`. Mesuré le
   2026-11-09 : dell-1 CAT 20 parts sans MBA ; dl360-1 et Z8 CAT 11 parts + MBA ; r620 rien.
+  **`cards`** (ajout **0.32.10**) : les cartes de SIGNAL du bus PCI, lues dans sysfs (jamais `lspci`,
+  absent d'un nœud minimal) — `kind` `sdi` (Blackmagic `0xbdbd`, AJA `0xf1d0`), `nic2110` (Intel E810)
+  ou `rdma` (ConnectX `0x15b3`). Une entrée par carte PHYSIQUE : les fonctions d'une carte à deux ports
+  n'en font qu'une, `ports` liste leurs interfaces. L'agent ne donne que les identifiants ; le contrôleur
+  les nomme (`app/signal_cards.py`). **`decklink`** : les modèles listés par `DesktopVideoUpdateTool
+  --list`, présent seulement si une carte Blackmagic est sur le bus ; `null` = outil absent (pilote non
+  installé), donc « modèle inconnu », jamais « aucune carte ».
 - **`housekeeping`** (ajout **0.31.0**) : `{cpus, applied, error}` — la frontière demandée, celle
   effectivement posée (∩ processeurs en ligne) et la raison d'un refus (§4.3 bis). Absent = agent
   antérieur : le contrôleur ne lui pousse rien.
@@ -795,7 +805,7 @@ Test : `tests/verif_disques_noeud.py` (faux système, aucun effet de bord).
   chemin Proxmox (backend retiré).
 - `docker_compute`/`docker_driver`/`ptp` : leurs appels `ssh_run` deviennent des appels au client
   agent quand le nœud a un `agent_url`.
-- **Enregistrement** : l'opérateur saisit `host`+`port`+`token` (Réglages → Déploiement → Nœuds)
+- **Enregistrement** : l'opérateur saisit `host`+`port`+`token` (Réglages → Déploiement → Ajouter un nœud)
   → le contrôleur appelle `/v1/capabilities` → upsert de la ligne `nodes` (capacités, images,
   réseaux, NIC). Heartbeat `/v1/health` périodique → `last_seen`/`status` (a remplacé le sondage
   Proxmox/SSH dans `surveillance()`). Le nœud peut aussi **s'annoncer** lui-même
@@ -827,7 +837,7 @@ Trois choix de conception qui expliquent le reste :
   que d'effacer au hasard une ligne de `authorized_keys` (qui couperait l'accès d'un tiers) ou de
   laisser croire à un retrait complet alors qu'un accès root du contrôleur survit.
 
-Ce script ne fait QUE l'hôte : **supprimer le nœud dans Réglages → Déploiement → Nœuds** reste
+Ce script ne fait QUE l'hôte : **retirer le nœud dans Réglages → Nœuds** reste
 nécessaire côté contrôleur (c'est ce geste qui défait les liens RDMA et libère les emplacements).
 
 **`uninstall-controller.sh`** est son pendant pour l'orchestrateur (`/opt/bobistudio`, service

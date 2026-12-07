@@ -28,7 +28,7 @@ def verifier(cond, libelle):
 def main():
     from app import template_check as tc
     if not shutil.which("node"):
-        print("node introuvable : garde sautée"); return
+        print("SKIP(tool): node not found - nothing checked"); return
     d = tempfile.mkdtemp()
     os.makedirs(os.path.join(d, "templates"))
     tpl = lambda n, t: open(os.path.join(d, "templates", n), "w", encoding="utf-8").write(t)

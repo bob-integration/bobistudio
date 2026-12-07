@@ -1704,25 +1704,32 @@ function _flashCells(changed) {
     }
 }
 
-// Poll live combiné : tally (pastilles, toujours) + labels (re-render seulement si un label a
-// changé et qu'on n'édite pas — sinon différé pour ne pas casser la saisie).
-async function _labelsLivePoll() {
-    try {
-        const [rstate, rsl] = await Promise.all([
-            fetch('/api/tally/state'),
-            fetch('/api/labels'),
-        ]);
-        if (rstate.ok) _tallyState = await rstate.json();
-        if (!_editing && rsl.ok) {
-            const changed = _mergeServerLabels(await rsl.json());
-            if (changed.length) { tslApplyView(); tslRender(); _flashCells(changed); return; }
-        }
-        _applyLiveTally();
-    } catch(e) { /* best-effort */ }
+// Tally and labels are PUSHED (window.MXLLive, cf. layout.html): a lamp or a label written
+// elsewhere shows at once, with no request in between. This page polled both every 400 ms.
+// Labels re-render only when one changed and nobody is editing: a document received during an
+// edit waits in `_pendingLabels` and is merged when the edit ends (checked locally, no request).
+let _pendingLabels = null;
+function _onLabelsDoc(rows) {
+    _pendingLabels = rows;
+    _applyPendingLabels();
 }
-// 2,5 Hz demandés — MXLPoll en fait un rythme MINIMAL entre deux fins de passe : à 400 ms, une
-// réponse un peu lente suffisait à empiler les requêtes (cf. layout.html).
-window.MXLPoll(_labelsLivePoll, 400);
+function _applyPendingLabels() {
+    if (!_pendingLabels || _editing) return;
+    const changed = _mergeServerLabels(_pendingLabels);
+    _pendingLabels = null;
+    if (changed.length) { tslApplyView(); tslRender(); _flashCells(changed); }
+}
+setInterval(_applyPendingLabels, 500);
+function _onTallyDoc(state) { _tallyState = state || {}; _applyLiveTally(); }
+// Fallbacks while a stream is not open: the former poll, SANS RECOUVREMENT (MXLPoll).
+async function _tallyPoll() {
+    try { const r = await fetch('/api/tally/state'); if (r.ok) _onTallyDoc(await r.json()); } catch(e) {}
+}
+async function _labelsPoll() {
+    try { const r = await fetch('/api/labels'); if (r.ok) _onLabelsDoc(await r.json()); } catch(e) {}
+}
+window.MXLLive('/api/tally/stream', _onTallyDoc, _tallyPoll, 400);
+window.MXLLive('/api/labels/stream', _onLabelsDoc, _labelsPoll, 2000);
 
 tslInit();
 </script>

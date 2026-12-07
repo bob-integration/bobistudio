@@ -349,8 +349,13 @@ def api_probe_events():
 @require_login
 def api_probe_monitor():
     """Instantané du tableau de bord monitoring : incidents actifs + timeline récente +
-    signaux de production surveillés en continu."""
+    signaux de production surveillés en continu.
+
+    `?only=watched`: the watched signals alone. The Probe page polls this every 5 s for them
+    and reads the events from /api/probe/events: the two 200-row queries were thrown away."""
     from .. import probe_monitor
+    if request.args.get("only") == "watched":
+        return jsonify({"watched": probe_monitor.get_watched()})
     return jsonify(probe_monitor.monitor_summary(limit=int(request.args.get("limit") or 200)))
 
 

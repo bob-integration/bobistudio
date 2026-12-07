@@ -617,7 +617,9 @@ def _reprovisionner_certs(c):
         if not type_:
             return False
         db_update_spec_sig(vmid, None)          # force la recréation (donc la matérialisation TLS)
-        ok = bool(deploy.deployer_script(vmid, type_, dc.get("params") or {}))
+        from .ops_journal import auto_actor
+        ok = bool(deploy.deployer_script(vmid, type_, dc.get("params") or {},
+                                         actor=auto_actor("node_recovery")))
         if not ok:
             return False
         ip = get_container_ip(vmid) or c.get("docker_ip")

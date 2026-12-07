@@ -90,6 +90,8 @@
             </div>
         </div>
 
+        <button type="button" class="ctl-push ctl-push--led" role="switch" aria-pressed="false" id="cables-multi-btn"
+                title="{{ _('cables.multi.toggle_tip') }}" onclick="toggleMultiMode(this)"><span class="ctl-led"></span>{{ _('cables.multi.toggle') }}</button>
         <div class="cables-pop-wrap">
             <button type="button" class="btn" id="cables-cabling-btn" aria-expanded="false" aria-controls="cables-cabling-pop"
                     onclick="toggleCablesPop('cabling')">{{ _('cables.menu.cabling') }}<span class="cables-auto-dot" id="cables-auto-dot" hidden
@@ -1440,7 +1442,9 @@ function showWireBanner() {
         <span class="wire-banner-kind topo-tip-kind-${escapeHtml(wireSrc.kind)}">${wireSrc.kind === 'audio' ? T('cables.av.audio') : T('cables.av.video')}</span>
         <span class="wire-banner-shm">${escapeHtml(wireSrc.shm)}</span>
         <span class="wire-banner-msg">${T('cables.wire.banner_pre')} <kbd>${T('cables.wire.esc_key')}</kbd> ${T('cables.wire.banner_post')}</span>
-        <button type="button" class="wire-banner-cancel" onclick="cancelWire()">${T('cables.cancel')}</button>
+        <button type="button" class="ctl-push ctl-push--led" role="switch" aria-pressed="${_wireKeep}"
+                title="${escapeHtml(T('cables.wire.keep_tip'))}" onclick="toggleWireKeep(this)"><span class="ctl-led"></span>${T('cables.wire.keep')}</button>
+        <button type="button" class="wire-banner-cancel" onclick="stopWiring()">${T('cables.cancel')}</button>
     `;
     b.hidden = false;
 }
@@ -1452,6 +1456,221 @@ function cancelWire() {
         .forEach(el => el.classList.remove('topo-node-target', 'topo-node-wire-src', 'topo-port-wire-src', 'topo-port-clash'));
     const b = wireBanner(); if (b) b.hidden = true;
     startPolling();
+}
+
+// ─── One output → several inputs: the output stays in hand ───────────────────────────────────
+// After each wire, the same output is taken again, until Esc / Annuler. Ctrl (⌘) held on the input
+// does it for that wire; the banner switch « Garder la sortie » does it until cancelled (touch:
+// there is no Ctrl key on an iPad).
+let _wireKeep = false, _wireKeepOnce = false;
+function toggleWireKeep(btn) {
+    _wireKeep = !_wireKeep;
+    if (btn) btn.setAttribute('aria-pressed', String(_wireKeep));
+}
+function stopWiring() {          // a cancel by the user (button, Esc, click outside)
+    _wireKeep = false;
+    cancelWire();
+}
+
+// ─── Several outputs → consecutive inputs (multi-wiring) ────────────────────────────────────────
+// Ctrl-click (⌘) on outputs, or the « Sélection multiple » switch then plain clicks: each output is
+// numbered in click order. A click on an input then PREVIEWS the plan — output 1 on that input,
+// output 2 on the next input of the same essence of that card, and so on — and « Câbler » sends it
+// in ONE request (/api/home/wire_batch), through the same gates as a single wire. A wire whose
+// formats differ is held back (shown, not sent): it goes through the usual dialog, one by one.
+let _multiSel = [];              // [{vmid, shm, kind}] in click order
+let _multiMode = false;          // toolbar switch
+let _multiPlan = null;           // {targetVmid, host, rows: [{src, el, slot, held}]}
+let _multiKeep = false;          // banner switch: the selection survives « Wire N »
+function toggleMultiKeep(btn) {
+    _multiKeep = !_multiKeep;
+    if (btn) btn.setAttribute('aria-pressed', String(_multiKeep));
+}
+function toggleMultiMode(btn) {
+    _multiMode = !_multiMode;
+    btn.setAttribute('aria-pressed', String(_multiMode));
+    if (!_multiMode && _multiSel.length) clearMultiSel();
+}
+function _multiActive() { return _multiSel.length > 0; }
+function _multiClearMarks() {
+    document.querySelectorAll('.topo-multi-n').forEach(el => el.remove());
+    document.querySelectorAll('.topo-port-multi, .topo-port-multi-dst, .topo-node-target, .topo-port-clash, .topo-port-multi-pick, .topo-node-multi-src')
+        .forEach(el => el.classList.remove('topo-port-multi', 'topo-port-multi-dst', 'topo-node-target', 'topo-port-clash',
+                                           'topo-port-multi-pick', 'topo-node-multi-src'));
+}
+function _multiBadge(el, n) {
+    const b = document.createElement('span');
+    b.className = 'topo-multi-n';
+    b.textContent = n;
+    el.prepend(b);
+}
+function clearMultiSel() {
+    _multiPreviewClear();
+    _multiKeep = false;
+    _multiSel = []; _multiPlan = null;
+    _multiClearMarks();
+    document.body.classList.remove('wiring');
+    delete document.body.dataset.wireKind;
+    const b = wireBanner(); if (b) b.hidden = true;
+    startPolling();
+}
+function toggleMultiOutput(node, outPort) {
+    const shm = outPort.dataset.shm, kind = outPort.dataset.kind;
+    if (!shm || outPort.dataset.portId) { showToast(T('cables.multi.no_block'), 'warn'); return; }
+    const at = _multiSel.findIndex(s => s.shm === shm);
+    if (at >= 0) _multiSel.splice(at, 1);
+    else {
+        if (_multiSel.length && _multiSel[0].kind !== kind) { showToast(T('cables.multi.kind_mix'), 'warn'); return; }
+        _multiSel.push({vmid: node.dataset.vmid, shm, kind});
+    }
+    if (!_multiSel.length) { clearMultiSel(); return; }
+    stopPolling();
+    _multiPlan = null;
+    _multiRender();
+}
+// Marks: numbered outputs, accepting cards, and the planned inputs once an input was clicked.
+function _multiRender() {
+    _multiClearMarks();
+    const kind = _multiSel[0].kind;
+    document.body.classList.add('wiring');
+    document.body.dataset.wireKind = kind;
+    const srcVmids = new Set(_multiSel.map(s => String(s.vmid)));
+    document.querySelectorAll('.topo-node').forEach(node => {
+        const accepts = node.querySelector(`.topo-port-in[data-kind="${kind}"]`) != null;
+        if (accepts && (!srcVmids.has(String(node.dataset.vmid)) || node.dataset.split === '1'))
+            node.classList.add('topo-node-target');
+    });
+    // Wiring mode makes every card that cannot RECEIVE the flow unclickable. The other outputs of
+    // the same essence must stay reachable, or the second output cannot be picked: the click fell
+    // through to the background and dropped the selection (2026-12-06).
+    if (!_multiPlan) document.querySelectorAll(`.topo-port-out[data-kind="${kind}"][data-shm]:not([data-port-id])`).forEach(el => {
+        el.classList.add('topo-port-multi-pick');
+        el.closest('.topo-node')?.classList.add('topo-node-multi-src');
+    });
+    _multiSel.forEach((s, i) => {
+        const el = document.querySelector(`.topo-port-out[data-shm="${CSS.escape(s.shm)}"]`);
+        if (el) { el.classList.add('topo-port-multi'); _multiBadge(el, i + 1); }
+    });
+    if (_multiPlan) _multiPlan.rows.forEach((r, i) => {
+        r.el.classList.add('topo-port-multi-dst');
+        if (r.held) r.el.classList.add('topo-port-clash');
+        _multiBadge(r.el, i + 1);
+    });
+    _multiBanner();
+}
+function _multiBanner() {
+    let b = wireBanner();
+    if (!b) { b = document.createElement('div'); b.id = 'wire-banner'; b.className = 'wire-banner'; document.body.appendChild(b); }
+    const n = _multiSel.length, p = _multiPlan;
+    let msg, act = '';
+    if (!p) {
+        msg = T('cables.multi.banner_pick').replace('{n}', n);
+    } else {
+        const rows = p.rows, sent = rows.filter(r => !r.held).length;
+        const lab = r => r.el.querySelector('.topo-port-label')?.textContent || (r.slot != null ? String(r.slot) : '');
+        msg = T('cables.multi.banner_plan').replace('{n}', rows.length).replace('{host}', p.host)
+                .replace('{first}', lab(rows[0])).replace('{last}', lab(rows[rows.length - 1]));
+        if (n > rows.length) msg += ' · ' + T('cables.multi.short').replace('{k}', n - rows.length);
+        const held = rows.length - sent;
+        if (held) msg += ' · ' + T('cables.multi.held_client').replace('{k}', held);
+        if (sent) act = `<button type="button" class="ctl-push" onclick="applyMultiPlan()">${escapeHtml(T('cables.multi.apply').replace('{n}', sent))}</button>`;
+    }
+    b.innerHTML = `
+        <span class="wire-banner-kind topo-tip-kind-${escapeHtml(_multiSel[0].kind)}">${_multiSel[0].kind === 'audio' ? T('cables.av.audio') : T('cables.av.video')}</span>
+        <span class="wire-banner-msg">${escapeHtml(msg)}</span>${act}
+        <button type="button" class="ctl-push ctl-push--led" role="switch" aria-pressed="${_multiKeep}"
+                title="${escapeHtml(T('cables.multi.keep_tip'))}" onclick="toggleMultiKeep(this)"><span class="ctl-led"></span>${escapeHtml(T('cables.multi.keep'))}</button>
+        <button type="button" class="wire-banner-cancel" onclick="clearMultiSel()">${T('cables.cancel')}</button>`;
+    b.hidden = false;
+}
+// The plan: from the clicked input, the next inputs of the same essence on that card, in card order.
+// The inputs the selection would take from `portIn` on, in card order, or null if none fits.
+// Shared by the plan (click) and its preview (hover), so the preview cannot announce another plan.
+function _multiInputsFrom(targetNode, portIn) {
+    const kind = _multiSel[0].kind;
+    const ins = Array.from(targetNode.querySelectorAll(`.topo-port-in[data-kind="${kind}"]`))
+        .filter(el => !el.classList.contains('topo-port-placeholder'));
+    const from = ins.indexOf(portIn);
+    return from < 0 ? null : ins.slice(from, from + _multiSel.length);
+}
+// Hover preview: before the click, hovering an input lights the N inputs the plan would take.
+// Without it only the hovered input lit up, which read as « one cable only » (2026-12-06).
+function _multiPreviewClear() {
+    document.querySelectorAll('.topo-port-multi-preview').forEach(el => el.classList.remove('topo-port-multi-preview'));
+}
+document.addEventListener('mouseover', e => {
+    if (!_multiActive() || _multiPlan || wireSrc) return;
+    const portIn = e.target.closest && e.target.closest('.topo-port-in');
+    const targetNode = portIn && portIn.closest('.topo-node-target');
+    _multiPreviewClear();
+    if (!targetNode) return;
+    (_multiInputsFrom(targetNode, portIn) || []).forEach(el => el.classList.add('topo-port-multi-preview'));
+});
+function planMultiFrom(targetNode, portIn) {
+    _multiPreviewClear();
+    const target = nodesByVmid[targetNode.dataset.vmid];
+    if (!target || target.project_module || target.project_ports_node) { showToast(T('cables.multi.no_block'), 'warn'); return; }
+    const kind = _multiSel[0].kind;
+    const planned = _multiInputsFrom(targetNode, portIn);
+    if (!planned) { showToast(T('cables.multi.none_fit'), 'warn'); return; }
+    const rows = planned.map((el, i) => {
+        const src = _multiSel[i], slot = slotKey(el.dataset.slot);
+        const pFmt = kind === 'video' ? producesFmt(src.vmid, src.shm) : null;
+        const cFmt = kind === 'video' ? consumesFmt(target.vmid, kind, slot) : null;
+        return {src, el, slot, held: formatsDiffer(pFmt, cFmt)};
+    });
+    _multiPlan = {targetVmid: target.vmid, host: target.hostname || '#' + target.vmid, rows};
+    _multiRender();
+}
+async function applyMultiPlan() {
+    const p = _multiPlan;
+    if (!p) return;
+    const target = nodesByVmid[p.targetVmid] || {};
+    const autoAncOn = document.getElementById('auto-anc')?.checked;
+    const autoAOn = document.getElementById('auto-audio')?.checked && target.kind === 'streamer';
+    const sent = p.rows.filter(r => !r.held);
+    const items = sent.map(r => {
+        const it = {from_vmid: parseInt(r.src.vmid), to_vmid: parseInt(p.targetVmid), shm: r.src.shm, kind: r.src.kind};
+        if (r.slot != null) it.to_slot = r.slot;
+        if (r.src.kind === 'video') {
+            const srcNode = nodesByVmid[r.src.vmid];
+            const anc = autoAncOn ? associatedAncShm(srcNode, r.src.shm) : null;
+            const aud = autoAOn ? associatedAudioShm(srcNode, r.src.shm) : null;
+            if (anc) it.anc_shm = anc;
+            if (aud) it.audio_shm = aud;
+        }
+        return it;
+    });
+    const heldClient = p.rows.filter(r => r.held);
+    // « Keep the selection »: the same outputs stay picked, ready for another card.
+    if (_multiKeep) { _multiPlan = null; _multiRender(); }
+    else clearMultiSel();
+    _wireCancelAt = Date.now();
+    let res = {results: []};
+    try {
+        const r = await fetch('/api/home/wire_batch', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                     body: JSON.stringify({items})});
+        res = await r.json().catch(() => ({}));
+        if (!r.ok && !res.results) {
+            showToast(T('cables.js.err_http').replace('{status}', r.status).replace('{detail}', res.error || ''), 'error');
+            return;
+        }
+    } catch (e) {
+        showToast(T('cables.js.err_network').replace('{msg}', e.message), 'error');
+        return;
+    }
+    const name = (it) => `${it.shm} → ${target.hostname || '#' + p.targetVmid}${it.to_slot != null ? ' [' + it.to_slot + ']' : ''}`;
+    const results = res.results || [];
+    const ok = results.filter(x => x.ok).length;
+    const held = results.filter(x => x.held).map(x => name(items[x.i]))
+        .concat(heldClient.map(r => name({shm: r.src.shm, to_slot: r.slot})));
+    const failed = results.filter(x => !x.ok && !x.held).map(x => name(items[x.i]) + (x.error ? ' (' + x.error + ')' : ''));
+    let msg = T('cables.multi.result').replace('{ok}', ok);
+    if (held.length) msg += ' · ' + T('cables.multi.result_held').replace('{n}', held.length).replace('{list}', held.join(', '));
+    if (failed.length) msg += ' · ' + T('cables.multi.result_failed').replace('{n}', failed.length).replace('{list}', failed.join(', '));
+    showToast(msg, failed.length ? 'error' : (held.length ? 'warn' : 'ok'));
+    setTimeout(rafraichirCables, 300);
+    setTimeout(rafraichirCables, 2000);
 }
 // Piste audio associée à une sortie vidéo d'un producteur : appariement par index
 // (receiver_0 ↔ receiver_audio_0). 1 seul groupe vidéo → 1ʳᵉ sortie audio.
@@ -1513,18 +1732,26 @@ async function commitWire(targetVmid, portEl, toSlot) {
     // Les SORTIES TX 2110 ont leur propre gate (axes de signature ≠ axes « image lisible ») et leur
     // propre résolution (jamais de « forcer ») : c'est le SERVEUR qui tranche (409 format_mismatch),
     // pour que le verdict affiché soit exactement celui qui sera appliqué. Cf. _postWire.
+    const keep = _wireKeep || _wireKeepOnce;
+    _wireKeepOnce = false;
     const _txPort = (src.kind === 'video') ? consumesPort(targetVmid, 'video', toSlot) : null;
     if (_txPort && _txPort.tx_slot) {
-        await _postWire(payload, src, target, targetVmid, autoA, autoAnc);
+        if (await _postWire(payload, src, target, targetVmid, autoA, autoAnc) && keep) _retakeOutput(src);
         return;
     }
     if (formatsDiffer(pFmt, cFmt)) {
+        _wireKeep = false;               // the dialog takes over: the output is put down
         openMismatchModal({
             payload, src, target, targetVmid, toSlot, autoA, pFmt, cFmt,
         });
         return;
     }
-    await _postWire(payload, src, target, targetVmid, autoA, autoAnc);
+    if (await _postWire(payload, src, target, targetVmid, autoA, autoAnc) && keep) _retakeOutput(src);
+}
+// 1 → N: take the same output again (only after a wire that went through, never over a dialog).
+function _retakeOutput(src) {
+    if (wireSrc) return;
+    startWire(src.vmid, src.shm, src.kind, src.portId);
 }
 
 /* ─── Gestes de la vue globale (étape 5b) : même geste, même règle — lâcher REMPLACE ─────────
@@ -1698,6 +1925,7 @@ async function regularizeDirect(moduleVmid, shm, kind) {
 
 // POST réel du câble (chemin direct). Extrait pour pouvoir le réutiliser depuis la modale
 // « Câbler quand même ».
+// → true when the wire went through (1 → N keeps the output only then).
 async function _postWire(payload, src, target, targetVmid, autoA, autoAnc) {
     try {
         let r = await fetch('/api/home/wire', {
@@ -1755,13 +1983,14 @@ async function _postWire(payload, src, target, targetVmid, autoA, autoAnc) {
                 showToast(T('cables.js.prewire').replace('{src}', src.shm).replace('{dst}', target.hostname || '#' + targetVmid).replace('{why}', why), 'warn');
                 setTimeout(rafraichirCables, 300);
                 setTimeout(rafraichirCables, 2000);
-                return;
+                return true;
             }
             showToast(window.t('cables.js.cable_created')
                           .replace('{src}', src.shm + (autoA ? ' + ' + autoA : '') + (autoAnc ? ' + ' + autoAnc : ''))
                           .replace('{dst}', target.hostname || '#' + targetVmid) + '. ' + suite, 'ok');
             setTimeout(rafraichirCables, 300);
             setTimeout(rafraichirCables, 2000);
+            return true;
         } else {
             console.error('[wire] FAIL', r.status, j);
             // Refus du MODÈLE d'un plugin à document (console audio : boucle externe…) : codes stables, traduits
@@ -2112,7 +2341,8 @@ function showToast(msg, kind) {
 }
 
 document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && wireSrc) { cancelWire(); return; }
+    if (e.key === 'Escape' && wireSrc) { stopWiring(); return; }
+    if (e.key === 'Escape' && _multiActive()) { clearMultiSel(); return; }
     if ((e.key === 'Enter' || e.key === ' ') && !wireSrc) {
         // Un bouton de la carte (collapse/monitor) gère sa propre activation : pas de drill-down.
         if (e.target.closest('button')) return;
@@ -2129,7 +2359,25 @@ document.addEventListener('mousedown', e => {
         e.preventDefault();
         e.stopPropagation();
         const node = outPort.closest('.topo-node');
+        // Multi-wiring: Ctrl/⌘-click, the toolbar switch, or a selection already started.
+        if (e.ctrlKey || e.metaKey || _multiMode || _multiActive()) {
+            _wireCancelAt = Date.now();
+            toggleMultiOutput(node, outPort);
+            return;
+        }
         startWire(node.dataset.vmid, outPort.dataset.shm, outPort.dataset.kind, outPort.dataset.portId);
+        return;
+    }
+    if (_multiActive() && !wireSrc) {
+        if (e.target.closest('.wire-banner')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        _wireCancelAt = Date.now();
+        const portIn = e.target.closest('.topo-port-in');
+        const targetNode = portIn && portIn.closest('.topo-node-target');
+        if (targetNode) { planMultiFrom(targetNode, portIn); return; }
+        if (portIn) { showToast(T('cables.multi.none_fit'), 'warn'); return; }
+        clearMultiSel();               // click outside: the selection is dropped, as a single wire is
         return;
     }
     if (wireSrc) {
@@ -2143,11 +2391,12 @@ document.addEventListener('mousedown', e => {
                 if (targetNode.dataset.kind === 'multiview' && portIn.classList.contains('topo-port-placeholder')) {
                     showToast(window.t('cables.js.slot_empty'), 'warn');
                     _wireCancelAt = Date.now();
-                    cancelWire();
+                    stopWiring();
                     return;
                 }
                 const slot = portIn.dataset.slot;
                 console.log('[wire] -> commitWire', targetNode.dataset.vmid, 'slot=', slot);
+                _wireKeepOnce = e.ctrlKey || e.metaKey;      // Ctrl/⌘ held: the output stays in hand
                 commitWire(targetNode.dataset.vmid, portIn, slotKey(slot));
                 return;
             }
@@ -2158,7 +2407,7 @@ document.addEventListener('mousedown', e => {
             e.preventDefault();
             e.stopPropagation();
             _wireCancelAt = Date.now();
-            cancelWire();
+            stopWiring();
             return;
         }
         const targetNode = e.target.closest('.topo-node-target');
@@ -2179,7 +2428,7 @@ document.addEventListener('mousedown', e => {
             console.log('[wire] cancel — clic hors target');
             e.preventDefault();
             _wireCancelAt = Date.now();
-            cancelWire();
+            stopWiring();
         }
     }
 }, true);
@@ -2313,45 +2562,24 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeCablesP
 // chargement, l'arrivée des libellés doublait ainsi la première requête et le premier dessin.
 // Pas encore de topologie : rien à faire, la requête en cours dessinera avec ce qui est chargé.
 function _rerenderCables() {
+    if (_multiActive()) return;          // a re-render would wipe the numbered selection
     if (window._lastTopo) renderTopology(window._lastTopo);
 }
+function _cablesQuery() { return cablesProjectsView ? '?view=projects' : ''; }
+// One-shot fetch: the fallback of the live stream, and the explicit refreshes (after a wire, a
+// change of view). It also moves the live stream to the current view.
 async function rafraichirCables() {
+    if (pollInterval && _liveQuery !== _cablesQuery()) {
+        _liveQuery = _cablesQuery();
+        pollInterval.setUrl('/api/topology/stream' + _liveQuery);
+    }
     try {
-        const r = await fetch('/api/home/summary' + (cablesProjectsView ? '?view=projects' : ''));
+        const r = await fetch('/api/topology' + _cablesQuery());
         if (!r.ok) throw new Error('HTTP ' + r.status);
         const j = await r.json();
         failCount = 0;
         // (idem : c'est MXLConnexion qui pose et retire le voile)
-
-        // Si on est en wire mode quand le fetch revient (fetch in-flight
-        // démarré avant startWire), on ne re-render pas la topologie : sinon on
-        // efface les classes .topo-node-target et le drop click échoue.
-        if (wireSrc) return;
-
-        // Repli des internes du tissu (shards / proxies pyramide), comme dans Containers : masqués
-        // par défaut ; les arêtes vers un nœud retiré se taisent (endpointOf renvoie null).
-        if (!cablesShowFabricInternals) {
-            j.topology.nodes = (j.topology.nodes || []).filter(
-                n => n.fabric_role !== 'shard' && n.fabric_role !== 'proxy');
-        }
-        nodesByVmid = Object.fromEntries((j.topology.nodes || []).map(n => [n.vmid, n]));
-        _populateFilterSelects(j.cable_filters || {projects: [], nodes: []});
-
-        if ((j.topology.nodes || []).length === 0) {
-            document.getElementById('topo').hidden = true;
-            document.getElementById('topo-empty').hidden = false;
-            document.getElementById('topo-all-filtered').hidden = true;  // rien à filtrer : l'autre bandeau fait foi
-        } else {
-            document.getElementById('topo').hidden = false;
-            document.getElementById('topo-empty').hidden = true;
-            renderTopology(j.topology);
-        }
-
-        const now = new Date();
-        // Mêmes clés que l'accueil : c'est le MÊME témoin (id « home-updated »), copié ici.
-        // Deux jeux de clés pour un seul composant divergeraient à la première retouche.
-        document.getElementById('home-updated').textContent =
-            window.t('home.updated_at') + ' ' + now.toLocaleTimeString();
+        _applyCablesDoc(j);
     } catch (e) {
         failCount += 1;
         // (le voile « données périmées » appartient au témoin global, cf. MXLConnexion)
@@ -2359,6 +2587,40 @@ async function rafraichirCables() {
             window.t('home.error') + ' ' + e.message
             + (failCount >= 3 ? ' · ' + window.t('home.stale') : '');
     }
+}
+function _applyCablesDoc(j) {
+    // Si on est en wire mode quand le fetch revient (fetch in-flight
+    // démarré avant startWire), on ne re-render pas la topologie : sinon on
+    // efface les classes .topo-node-target et le drop click échoue.
+    // A multi selection being PICKED survives a redraw (« Keep the selection » waits for the new
+    // cables to show): marks are put back below. A plan on screen is left alone.
+    if (wireSrc || (_multiActive() && _multiPlan)) return;
+
+    // Repli des internes du tissu (shards / proxies pyramide), comme dans Containers : masqués
+    // par défaut ; les arêtes vers un nœud retiré se taisent (endpointOf renvoie null).
+    if (!cablesShowFabricInternals) {
+        j.topology.nodes = (j.topology.nodes || []).filter(
+            n => n.fabric_role !== 'shard' && n.fabric_role !== 'proxy');
+    }
+    nodesByVmid = Object.fromEntries((j.topology.nodes || []).map(n => [n.vmid, n]));
+    _populateFilterSelects(j.cable_filters || {projects: [], nodes: []});
+
+    if ((j.topology.nodes || []).length === 0) {
+        document.getElementById('topo').hidden = true;
+        document.getElementById('topo-empty').hidden = false;
+        document.getElementById('topo-all-filtered').hidden = true;  // rien à filtrer : l'autre bandeau fait foi
+    } else {
+        document.getElementById('topo').hidden = false;
+        document.getElementById('topo-empty').hidden = true;
+        renderTopology(j.topology);
+        if (_multiActive()) _multiRender();
+    }
+
+    const now = new Date();
+    // Mêmes clés que l'accueil : c'est le MÊME témoin (id « home-updated »), copié ici.
+    // Deux jeux de clés pour un seul composant divergeraient à la première retouche.
+    document.getElementById('home-updated').textContent =
+        window.t('home.updated_at') + ' ' + now.toLocaleTimeString();
 }
 
 // ─── Sauvegarde / rappel / effacement de câblage ───────────────
@@ -2489,11 +2751,16 @@ window.addEventListener('resize', () => {
     resizeRaf = requestAnimationFrame(() => { if (!wireSrc) _rerenderCables(); resizeRaf = null; });
 });
 
-let pollInterval = null;
-// Poll SANS RECOUVREMENT (window.MXLPoll, cf. layout.html) : le délai de 2 s ne repart qu'une
-// fois la passe terminée. Avec setInterval, une réponse plus lente que l'intervalle empilait les
-// requêtes et saturait l'orchestrateur — plus aucun câble pendant des dizaines de secondes.
-function startPolling() { if (!pollInterval) pollInterval = window.MXLPoll(rafraichirCables, 2000); }
+let pollInterval = null, _liveQuery = null;
+// The topology is PUSHED (window.MXLLive, cf. layout.html): computed once on the server for every
+// open screen, sent when it changes, at once after a wire. While the stream is not open, the poll
+// takes over: SANS RECOUVREMENT (window.MXLPoll), the 2 s delay restarts once a pass is done.
+function startPolling() {
+    if (pollInterval) return;
+    _liveQuery = _cablesQuery();
+    pollInterval = window.MXLLive('/api/topology/stream' + _liveQuery,
+                                  j => { failCount = 0; _applyCablesDoc(j); }, rafraichirCables, 2000);
+}
 function stopPolling()  { if (pollInterval) { pollInterval.stop(); pollInterval = null; } }
 // Restaure l'état de l'option « câbler aussi l'audio associé ».
 (() => { const cb = document.getElementById('auto-audio');
@@ -2604,13 +2871,18 @@ async function _loadCablesTslData() {
     // Bascule du niveau dans la barre de navigation → re-rendu, sauf pendant un câblage en cours
     // (re-rendre sous les doigts ferait perdre le lien que l'opérateur est en train de tirer).
     document.addEventListener('source-labels:change', () => { if (!wireSrc) _rerenderCables(); });
-    setInterval(async () => {
-        // Les libellés sont injectés au RENDU (habillage de renderPort) : les rafraîchir impose un
-        // re-rendu du tableau. On ne le fait donc QUE s'ils ont changé, et JAMAIS pendant un
-        // câblage en cours — re-rendre sous les doigts de l'opérateur ferait perdre le lien qu'il
-        // est en train de tirer (même garde que le redimensionnement de fenêtre).
-        if (await _loadCablesTslLabels() && !wireSrc) _rerenderCables();
-    }, 3000);
+    // Les libellés sont injectés au RENDU (habillage de renderPort) : les rafraîchir impose un
+    // re-rendu du tableau. On ne le fait donc QUE s'ils ont changé, et JAMAIS pendant un
+    // câblage en cours — re-rendre sous les doigts de l'opérateur ferait perdre le lien qu'il
+    // est en train de tirer (même garde que le redimensionnement de fenêtre).
+    const reload = async () => { if (await _loadCablesTslLabels() && !wireSrc) _rerenderCables(); };
+    // A label write is PUSHED (window.MXLLive, /api/labels/stream): reload then, not every 3 s.
+    // This page read six routes every 3 s per tab to follow the TSL edits. The first document
+    // only confirms what the load above read (no re-render: nothing changed). The 30 s reload is
+    // the safety net for what does not go through a label write (TSL mapping, column names).
+    let first = true;
+    window.MXLLive('/api/labels/stream', () => { if (first) { first = false; return; } reload(); }, reload, 3000);
+    setInterval(reload, 30000);
 }
 
 // L'état des lampes est sondé par window.SourceTally (une seule horloge pour toute la page, et
@@ -3308,7 +3580,7 @@ _syncSignalButtons();
 _syncViewButtons();
 
 _loadCablesTslData();
-startPolling();   // MXLPoll déclenche la 1re passe lui-même (pas d'appel nu en plus : il partirait
-                  // EN PARALLÈLE de celle du poll, soit deux requêtes concurrentes au chargement).
+startPolling();   // the stream sends the current topology first (no extra fetch: it would run
+                  // IN PARALLEL with it, two requests at load).
 </script>
 {% endblock %}

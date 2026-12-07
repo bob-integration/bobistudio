@@ -1,9 +1,14 @@
-/* Fiche d'un nœud + arrêt / redémarrage confirmés (Réglages → Réseau → Vue d'ensemble).
+/* Fiche d'un nœud + arrêt / redémarrage confirmés (Réglages → Nœuds & Matériel → Nœuds).
  *
  * Demande de Cyril, validée sur maquette le 2026-10-30 : arrêter ou redémarrer un nœud était
- * enfoui dans les pilotes hôte et la préparation MTL — introuvable quand on en a besoin. La fiche
- * s'ouvre au clic sur une carte du schéma ; les mêmes boutons sont sur les cartes de Déploiement
- * → Nœuds. Les deux mènent à UNE boîte de confirmation, qui montre ce qui sera coupé (l'antenne
+ * enfoui dans les pilotes hôte et la préparation MTL — introuvable quand on en a besoin.
+ * Depuis le 2026-12-06 la fiche est la PAGE du nœud, dans l'onglet Nœuds : la liste à gauche, la
+ * page à droite — un en-tête, puis des ONGLETS (vue d'ensemble, aptitude, configuration, accès
+ * distant, pilotes, alertes). Tout sur une page était illisible en vrai : sections de hauteurs très
+ * différentes, et la configuration seule fait plusieurs écrans. L'accès distant (BMC) est rendu ici ;
+ * la configuration reste le panneau de settings.html (`#nodes-list`). Un clic sur le schéma de
+ * Réseau mène ici.
+ * Arrêt et redémarrage mènent à UNE boîte de confirmation, qui montre ce qui sera coupé (l'antenne
  * d'abord) et ce que les gardes du serveur diraient maintenant (cf. app/node_power.py).
  *
  * ★ LA BOÎTE INFORME, LE SERVEUR DÉCIDE. Les routes de coupure rejouent les gardes : une
@@ -55,6 +60,10 @@
         if (/supermicro/.test(v)) return 'IPMI';
         return 'BMC';
     }
+    // Configured BMC: its label comes from the vendor chosen for it (`nodes.bmc_vendor`, the Redfish
+    // paths of app/ilo.py), not from the machine's DMI vendor.
+    const BMC_VENDORS = [['dell', 'iDRAC'], ['hpe', 'iLO']];
+    function bmcName(b) { const v = BMC_VENDORS.find(x => x[0] === (b || {}).vendor); return v ? v[1] : 'BMC'; }
 
     // ─── Navigation vers les pages qui règlent ce que la fiche montre ─────────────────────────
     function goHash(h) { if (location.hash === h) window.dispatchEvent(new HashChangeEvent('hashchange')); else location.hash = h; }
@@ -63,20 +72,57 @@
         HostNode.current = id;
         try { HostNode._render(); } catch (_) {}
     }
-    // Configuration du nœud = le panneau dépliable de sa carte, dans Déploiement → Nœuds. La liste
-    // est rendue de façon asynchrone : on attend la carte (borné) avant de la déplier.
-    function goConfig(id) {
-        goHash('#deploiement/nodes');
-        let n = 0;
-        const t = setInterval(() => {
-            const box = document.getElementById('ndcfg_' + id);
-            if (box || ++n > 40) {
-                clearInterval(t);
-                if (!box) return;
-                if (box.style.display === 'none' && typeof window.basculerConfigNode === 'function') window.basculerConfigNode(id);
-                box.scrollIntoView({block: 'start', behavior: 'smooth'});
-            }
-        }, 100);
+    // ─── Onglets de la page ──────────────────────────────────────────────────────────────────
+    // Panels of the sheet carry `data-tab`; BMC and configuration live OUTSIDE the sheet (settings.html)
+    // and are listed here by element id. A tab whose content is not on the page (no `settings.edit`:
+    // no BMC, no configuration) gets no button. `ns-off` hides, never `hidden`: settings.html already
+    // uses `hidden` on the removal block for « no node ».
+    const TABS = ['overview', 'aptitude', 'config', 'bmc', 'drivers', 'alerts'];
+    const OUTSIDE = {config: ['noeud-config'], bmc: ['noeud-bmc']};
+    let tab = 'overview';
+    let driversTodo = null;                  // drivers measured not in place (null: not read yet)
+    let driverStates = {};                   // kind → {txt, col, todo}: shown again by Configuration
+    let loaded = {};                         // tabs whose content was read for the open node
+    function tabAvailable(t) { return !OUTSIDE[t] || OUTSIDE[t].some(i => !!document.getElementById(i)); }
+    // Same drawing as the Settings sub-menu (`.tabs-line`, accent line under the active tab), chosen
+    // on mockup 2026-12-06. A tab may carry a COUNTER saying where to look without opening it.
+    function tabsHtml() {
+        return '<div class="tabs-line ns-tabs" role="tablist" aria-label="' + esc(T('tabs_aria')) + '">'
+            + TABS.filter(tabAvailable).map(t => '<button type="button" class="tab" role="tab" data-ns="tab" data-tab="' + t + '" data-label="'
+                + esc(T('tab_' + t)) + '"><span>' + esc(T('tab_' + t)) + '</span></button>').join('') + '</div>';
+    }
+    // n: a number, '!' or null (no counter); level: '' | 'warn'. `data-label` (bold width reserved
+    // by base.css) follows the text, counter included, or the neighbours would shift.
+    function setTabCount(t, n, level) {
+        const b = sheetEl() && sheetEl().querySelector('[data-ns="tab"][data-tab="' + t + '"]');
+        if (!b) return;
+        const label = T('tab_' + t), show = n != null && n !== 0;
+        b.querySelector('span').innerHTML = esc(label) + (show ? ' <em class="ns-tab-n' + (level ? ' ' + level : '') + '">' + esc(n) + '</em>' : '');
+        b.setAttribute('data-label', label + (show ? ' ' + n : ''));
+    }
+    // Shows tab `t` (unknown or unavailable → overview), loads what it needs the first time, and
+    // tells settings.html (address, configuration panel) through `window.onNodeTab`.
+    function showTab(t, quiet) {
+        if (!TABS.includes(t) || !tabAvailable(t)) t = 'overview';
+        tab = t;
+        const el = sheetEl();
+        if (!el || current == null) return;
+        el.querySelectorAll('[data-ns="tab"]').forEach(b => {
+            const on = b.dataset.tab === t;
+            b.classList.toggle('active', on);
+            b.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        el.querySelectorAll('.ns-panel').forEach(p => p.classList.toggle('ns-off', p.dataset.tab !== t));
+        const body = el.querySelector('.ns-body');            // a tab shown outside the sheet: no empty band
+        if (body) body.classList.toggle('ns-off', !!OUTSIDE[t]);
+        Object.keys(OUTSIDE).forEach(k => OUTSIDE[k].forEach(i => {
+            const x = document.getElementById(i);
+            if (x) x.classList.toggle('ns-off', k !== t);
+        }));
+        const id = current;
+        if (t === 'aptitude' && !loaded.aptitude) { loaded.aptitude = true; loadAptitude(id, false); }
+        if (t === 'drivers' && !loaded.drivers) { loaded.drivers = true; loadDrivers(id); }   // normally already read at opening (counter)
+        if (!quiet && typeof window.onNodeTab === 'function') window.onNodeTab(id, t);
     }
     function goIfaces(id) { pickHostNode(id); goHash('#reseau/interfaces'); if (typeof window.onHostNodeChange === 'function') window.onHostNodeChange(); }
     function goCpu(id) { pickHostNode(id); goHash('#cpu'); if (typeof window.onHostNodeChange === 'function') window.onHostNodeChange(); }
@@ -98,8 +144,7 @@
             const g = e.target.closest && e.target.closest('.ns-node-card');
             if (!g) return;
             e.preventDefault();
-            const id = parseInt(g.dataset.nodeId, 10);
-            if (current === id) close(); else open(id);
+            goHash('#noeuds/' + parseInt(g.dataset.nodeId, 10));
         };
         host.addEventListener('click', pick);
         host.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') pick(e); });
@@ -108,9 +153,13 @@
     // ─── Fiche ─────────────────────────────────────────────────────────────────────────────
     function sheetEl() { return document.getElementById('node_sheet'); }
 
-    function open(id) {
+    function open(id, t) {
         current = id;
         lastSheet = null;
+        loaded = {};
+        driversTodo = null;
+        driverStates = {};
+        if (t) tab = t;
         const el = sheetEl();
         if (!el) return;
         el.hidden = false;
@@ -127,6 +176,8 @@
         timer = null;
         const el = sheetEl();
         if (el) { el.hidden = true; el.innerHTML = ''; }
+        if (bmcEl()) bmcEl().innerHTML = '';
+        Object.keys(OUTSIDE).forEach(k => OUTSIDE[k].forEach(i => { const x = document.getElementById(i); if (x) x.classList.add('ns-off'); }));
         markSelected();
         const g = was != null && document.querySelector('#cluster_topo .ns-node-card[data-node-id="' + was + '"]');
         if (g && g.focus) g.focus();
@@ -146,8 +197,14 @@
         if (current !== id) return;
         lastSheet = s;
         render(s, first);
+        if (first) {
+            renderBmc(s);
+            const b = s.bmc || {};
+            setTabCount('bmc', !b.configured && !b.absent ? '!' : null, 'warn');
+            if (!loaded.drivers) { loaded.drivers = true; loadDrivers(id); }   // its counter is on the tab
+            showTab(tab);
+        }
         loadAlerts(id);
-        if (first) { loadDrivers(id); loadAptitude(id, false); }
     }
 
     function row(label, value) { return '<dt>' + esc(label) + '</dt><dd>' + value + '</dd>'; }
@@ -181,8 +238,13 @@
         if (m.gpus && m.gpus.length) gpu = esc(m.gpus.join(', '));
         else if (m.gpu_count) gpu = esc('NVIDIA ×' + m.gpu_count);
         else gpu = m.gpus ? esc(T('none')) : unknown;
-        const bmc = esc(bmcLabel(m.vendor)) + ' · ' + ((s.bmc || {}).configured ? esc(T('bmc_configured'))
-            : '<a href="#deploiement/nodes" data-ns="config">' + esc(T('bmc_missing')) + '</a>');
+        const b = s.bmc || {};
+        const edit = tabAvailable('bmc');
+        const bmc = b.absent ? esc(T('bmc_absent')) + (edit ? ' · <a href="#" data-ns="tab" data-tab="bmc">' + esc(T('bmc_edit')) + '</a>' : '')
+            : b.configured ? esc(bmcName(b) + ' · ' + (b.host || T('bmc_configured')))
+                + (edit ? ' · <a href="#" data-ns="tab" data-tab="bmc">' + esc(T('bmc_edit')) + '</a>' : '')
+            : esc(bmcLabel(m.vendor)) + ' · ' + (edit ? '<a href="#" data-ns="tab" data-tab="bmc">' + esc(T('bmc_missing')) + '</a>'
+                                                      : esc(T('bmc_missing')));
         return '<dl class="ns-grid">' + row(T('model'), model) + row(T('cpu'), cpu) + row(T('memory'), ram)
             + row(T('memqos'), memQosHtml(m)) + row(T('gpu'), gpu) + row(T('bmc'), bmc) + '</dl>';
     }
@@ -252,15 +314,6 @@
         return '<span style="color:' + col + '">' + esc(Tf('img_count', {n, total: imgs.length})) + '</span>';
     }
 
-    function powerHtml(s) {
-        let warn = '';
-        if (s.all_in_one) warn += '<p>' + esc(T('warn_ctrl')) + '</p>';
-        if (!(s.bmc || {}).configured) warn += '<p>' + esc(T('warn_no_bmc')) + '</p>';
-        return (warn ? '<div class="ns-warn">' + warn + '</div>' : '')
-            + '<div class="ns-power-btns">'
-            + '<button type="button" class="btn btn-orange" data-ns="reboot">' + esc(T('reboot_btn')) + '</button>'
-            + '<button type="button" class="btn btn-red" data-ns="poweroff">' + esc(T('poweroff_btn')) + '</button></div>';
-    }
 
     function render(s, first) {
         const el = sheetEl();
@@ -270,7 +323,7 @@
         if (!first && el.querySelector('.ns-head')) {
             el.querySelector('.ns-sub').innerHTML = subHtml(s);
             el.querySelector('.ns-head .ctl-led').classList.toggle('on', !!s.online);
-            [['uptime', uptimeHtml], ['load', loadHtml], ['images', imagesHtml]].forEach(([k, f]) => {
+            [['machine', machineHtml], ['uptime', uptimeHtml], ['load', loadHtml], ['images', imagesHtml]].forEach(([k, f]) => {
                 const sec = el.querySelector('.ns-sec[data-sec="' + k + '"]');
                 if (sec) sec.querySelector('.ns-sec-head').nextElementSibling.outerHTML = '<div>' + f(s) + '</div>';
             });
@@ -283,24 +336,33 @@
             '<div class="ns-head">'
             + '<div class="ns-title"><span class="ctl-led' + (s.online ? ' on' : '') + '" style="--ctl-led-col:var(--status-running-fg)" aria-hidden="true"></span>'
             + '<h2 id="ns-title">' + esc(s.name) + '</h2>'
-            + '<span class="badge">' + esc(s.all_in_one ? T('role_all_in_one') : T('role_node')) + '</span>'
-            + '<button type="button" class="btn ns-close" data-ns="close" aria-label="' + esc(T('close')) + '">✕</button></div>'
+            + '<span class="badge">' + esc(s.all_in_one ? T('role_all_in_one') : T('role_node')) + '</span></div>'
             + '<div class="meta ns-sub">' + subHtml(s) + '</div>'
             + '<div class="ns-links">'
             + '<a class="btn" href="/monitoring#nodes/' + s.id + '">' + esc(T('link_monitoring')) + '</a>'
-            + '<a class="btn" href="#deploiement/nodes" data-ns="config">' + esc(T('link_config')) + '</a>'
-            + '<a class="btn" href="#reseau/interfaces" data-ns="ifaces">' + esc(T('link_ifaces')) + '</a></div></div>'
+            + '<a class="btn" href="#reseau/interfaces" data-ns="ifaces">' + esc(T('link_ifaces')) + '</a>'
+            + '<span class="ns-links-gap"></span>'
+            + '<button type="button" class="btn btn-orange" data-ns="reboot">' + esc(T('reboot_btn')) + '</button>'
+            + '<button type="button" class="btn btn-red" data-ns="poweroff">' + esc(T('poweroff_btn')) + '</button></div>'
+            + '</div>'
+            + tabsHtml()
             + '<div class="ns-body">'
+            + '<div class="ns-panel ns-panel--cards" data-tab="overview" role="tabpanel">'
             + section('machine', '<div>' + machineHtml(s) + '</div>')
             + section('uptime', '<div>' + uptimeHtml(s) + '</div>')
             + section('load', '<div>' + loadHtml(s) + '</div>')
-            + section('aptitude', '<div class="ns-aptitude meta">' + esc(T('reading')) + '</div>')
             + section('containers', '', '<a href="/monitoring#nodes/' + s.id + '" data-ns="containers">' + esc(Tf('containers_link', {n: s.containers})) + '</a>')
             + section('images', '<div>' + imagesHtml(s) + '</div>', '<a href="#deploiement/build" data-ns="build">' + esc(T('link_build')) + '</a>')
-            + section('drivers', '<div class="ns-drivers meta">' + esc(T('reading')) + '</div>')
-            + section('power', powerHtml(s))
+            + section('recent', '<div class="ns-recent meta">' + esc(T('reading')) + '</div>',
+                      '<a href="#" data-ns="tab" data-tab="alerts">' + esc(T('all_alerts')) + '</a>')
+            + '</div>'
+            + '<div class="ns-panel ns-panel--narrow" data-tab="aptitude" role="tabpanel">'
+            + section('aptitude', '<div class="ns-aptitude meta">' + esc(T('reading')) + '</div>') + '</div>'
+            + '<div class="ns-panel ns-panel--narrow" data-tab="drivers" role="tabpanel">'
+            + section('drivers', '<div class="ns-drivers meta">' + esc(T('reading')) + '</div>') + '</div>'
+            + '<div class="ns-panel ns-panel--narrow" data-tab="alerts" role="tabpanel">'
             + section('alerts', '<div class="ns-alerts meta">' + esc(T('reading')) + '</div>',
-                      '<a href="/monitoring#logs">' + esc(T('link_alerts')) + '</a>')
+                      '<a href="/monitoring#logs">' + esc(T('link_alerts')) + '</a>') + '</div>'
             + '</div>';
     }
     function subHtml(s) {
@@ -311,17 +373,27 @@
         return esc(parts.filter(Boolean).join(' · ')) + ' · ' + esc(seen);
     }
 
+    // The overview shows the RECENT_SHOWN latest (two lines each); the Alertes tab, up to ALERTS_SHOWN.
+    const RECENT_SHOWN = 3, ALERTS_SHOWN = 30;
     async function loadAlerts(id) {
         let rows = [];
-        try { rows = await (await fetch('/api/alerts?node_id=' + id + '&limit=5')).json(); } catch (_) { return; }
-        const box = current === id && sheetEl().querySelector('.ns-alerts');
-        if (!box) return;
-        box.classList.toggle('meta', !rows.length);
-        box.innerHTML = rows.length ? rows.map(a => {
+        try { rows = await (await fetch('/api/alerts?node_id=' + id + '&limit=' + ALERTS_SHOWN)).json(); } catch (_) { return; }
+        if (current !== id || !sheetEl()) return;
+        const line = (a, long) => {
             const ts = Date.parse(a.timestamp);
             const col = a.niveau === 'error' ? 'var(--status-stopped-fg)' : a.niveau === 'warning' ? 'var(--status-warning-fg)' : 'var(--text-muted)';
-            return '<div><span style="color:' + col + ';font-variant-numeric:tabular-nums">' + esc(isNaN(ts) ? '' : heure(ts / 1000)) + '</span> · ' + esc(a.message) + '</div>';
-        }).join('') : esc(T('none'));
+            const when = isNaN(ts) ? '' : (long ? dateCourte(ts / 1000) : heure(ts / 1000));
+            return '<div><span style="color:' + col + ';font-variant-numeric:tabular-nums">' + esc(when) + '</span> · ' + esc(a.message) + '</div>';
+        };
+        const day = Date.now() - 86400000;
+        setTabCount('alerts', rows.filter(a => (a.niveau === 'warning' || a.niveau === 'error') && Date.parse(a.timestamp) >= day).length,
+                    rows.some(a => a.niveau === 'error' && Date.parse(a.timestamp) >= day) ? 'bad' : '');
+        [['.ns-recent', rows.slice(0, RECENT_SHOWN), false], ['.ns-alerts', rows, true]].forEach(([sel, list, long]) => {
+            const box = sheetEl().querySelector(sel);
+            if (!box) return;
+            box.classList.toggle('meta', !list.length);
+            box.innerHTML = list.length ? list.map(a => line(a, long)).join('') : esc(T('none'));
+        });
     }
 
     // Pilotes hôte : la sonde exécute le script du pilote sur l'hôte (quelques secondes) → lue une
@@ -331,33 +403,82 @@
         let kinds;
         try {
             const r = await fetch('/api/nodes/' + id + '/host-drivers');
-            if (r.status === 403) { const b = box(); if (b) b.closest('.ns-sec').remove(); return; }
+            if (r.status === 403) {   // the tab goes with its content
+                const b = box(); if (b) b.closest('.ns-panel').remove();
+                const btn = sheetEl() && sheetEl().querySelector('[data-ns="tab"][data-tab="drivers"]'); if (btn) btn.remove();
+                showTab('overview');
+                return;
+            }
             kinds = ((await r.json()).kinds || []);
         } catch (_) { kinds = null; }
         if (!box()) return;
         if (!kinds) { box().textContent = T('drivers_err'); return; }
+        // A driver tied to a card is only probed where the card is DECLARED (capability), as in the
+        // configuration tab (`_hdVisible`): « Pilote absent » on a node without DeckLink is noise.
+        kinds = kinds.filter(k => driverShown(typeof k === 'string' ? k : k.kind, lastSheet));
         if (!kinds.length) { box().textContent = T('none'); return; }
         const H = 'settings.hostdrv.';
         box().innerHTML = '<dl class="ns-grid ns-grid--right">' + kinds.map(k => {
             const kind = typeof k === 'string' ? k : k.kind;
-            return '<dt>' + esc(window.t(H + kind + '.title')) + '</dt><dd data-kind="' + esc(kind) + '">' + esc(T('reading')) + '</dd>';
+            return '<dt>' + esc(window.t(H + kind + '.title')) + '</dt><dd data-kind="' + esc(kind) + '"><span>' + esc(T('reading')) + '</span></dd>';
         }).join('') + '</dl>';
         box().classList.remove('meta');
+        let pending = kinds.length, todo = 0;
         kinds.forEach(async (k) => {
             const kind = typeof k === 'string' ? k : k.kind;
-            let txt = T('drivers_err'), col = 'var(--status-stopped-fg)';
+            let txt = T('drivers_err'), col = 'var(--status-stopped-fg)', known = false;
             try {
                 const j = await (await fetch('/api/nodes/' + id + '/host-drivers/' + kind + '/state')).json();
                 if (j.ok !== false && j.plan) {
                     const v = (j.plan.params || {}).version;
                     txt = (v ? v + ' · ' : '') + window.t(H + kind + '.status.' + j.plan.status);
                     col = j.plan.status === 'ok' ? 'var(--status-running-fg)' : j.plan.status === 'refused' ? 'var(--status-stopped-fg)' : 'var(--status-warning-fg)';
+                    known = true;
                 }
             } catch (_) { /* reste « illisible » */ }
+            // Counted only when MEASURED not in place: a state the node did not answer says nothing.
+            const notInPlace = known && col !== 'var(--status-running-fg)';
+            if (notInPlace) todo++;
+            driverStates[kind] = {txt, col, todo: notInPlace};
+            if (--pending === 0 && current === id) {
+                setTabCount('drivers', todo, 'warn');
+                driversTodo = todo;
+                if (typeof window.onNodeDrivers === 'function') window.onNodeDrivers(id, todo);   // Configuration's state line
+            }
             const b = box();
             const dd = b && b.querySelector('dd[data-kind="' + kind + '"]');
-            if (dd) { dd.textContent = txt; dd.style.color = col; }
+            if (!dd) return;
+            dd.firstChild.textContent = txt;
+            dd.firstChild.style.color = col;
+            // Not in place: say WHERE it is done, one click away (its box in the Configuration tab).
+            if (notInPlace) {
+                dd.insertAdjacentHTML('beforeend', ' <a href="#" class="ns-drv-fix" data-ns="drvfix" data-kind="' + esc(kind) + '">' + esc(T('drv_fix')) + '</a>');
+            }
         });
+    }
+
+    const DRIVER_CAP = {blackmagic: 'decklink', nvidia: 'gpu'};
+    function driverShown(kind, s) {
+        const cap = DRIVER_CAP[kind];
+        if (!cap) return true;                               // kernel, interrupts: every node
+        const caps = (s && s.capabilities) || [];
+        return caps.includes(cap) || (kind === 'nvidia' && !!((s && s.machine) || {}).gpu_count);
+    }
+    // « Régler » : the Configuration tab, then the driver's box, opened (never toggled shut). The
+    // card is rendered asynchronously by settings.html: wait for the box, bounded.
+    function goDriver(id, kind) {
+        showTab('config');
+        if (typeof window.cfgSection === 'function') window.cfgSection(id, 'pilotes');
+        let n = 0;
+        const t = setInterval(() => {
+            const box = document.getElementById('hostdrv_' + kind + '_' + id);
+            if (box || ++n > 40) {
+                clearInterval(t);
+                if (!box) return;
+                if (box.style.display !== 'block' && typeof window.hostDrvToggle === 'function') window.hostDrvToggle(id, kind);
+                box.scrollIntoView({block: 'center', behavior: 'smooth'});
+            }
+        }, 100);
     }
 
     // Real-time aptitude (app/node_aptitude.py): read from the base; « Mesurer » probes the node
@@ -385,12 +506,54 @@
             + esc(T('apt_verdict_' + sh.verdict)) + '</b> <span class="meta">' + esc(Tf('apt_measured', {t: dateCourte(sh.ts)})) + '</span></p>';
         return v + '<dl class="ns-grid ns-grid--right">' + (sh.lines || []).map(l =>
             '<dt>' + esc(T('apt_' + l.key)) + '</dt><dd style="color:' + (APT_COL[l.level] || '') + '">' + esc(aptValue(l))
-            + (l.action ? '<div class="meta">' + esc(Tf('apt_action_' + l.action, {cmdline: (l.cmdline || []).join(' ') || '—'})) + '</div>' : '')
+            + (l.action ? '<div class="meta">' + esc(Tf('apt_action_' + l.action, {cmdline: (l.cmdline || []).join(' ') || '—'})) + aptFixLink(l.action) + '</div>' : '')
             + (l.action === 'irq_managed' && l.fixable
                 ? '<div><button type="button" class="ctl-push" data-ns="apt-irq-fix">' + esc(T('apt_irq_fix')) + '</button> <span class="meta" data-ns="apt-irq-msg" role="status"></span></div>' : '')
             + '</dd>').join('')
             + '</dl>' + btn;
     }
+    // Where each aptitude problem is fixed (requested 2026-12-06: « plein d'infos, mais il manque des
+    // liens »). Only where a screen really does it: the RT kernel and managed IRQs have their host
+    // driver, HT siblings the Cores section, the frequency set in the BIOS the BMC console, governor
+    // and stray IRQs the host preparation — which exists on 2110 nodes only —, memory bandwidth the
+    // node's Monitoring. `rt_runtime` has no screen: no link rather than one that leads nowhere.
+    const APT_FIX = {
+        rt_kernel: {driver: 'rt_kernel'}, irq_managed: {driver: 'irq_managed'},
+        ht: {config: 'ndcores_'}, governor: {config: 'io_', io2110: true}, irq: {config: 'io_', io2110: true},
+        bios: {bmc: true}, membw: {monitoring: true},
+    };
+    function aptFixLink(action) {
+        const f = APT_FIX[action];
+        if (!f) return '';
+        const s = lastSheet || {};
+        if (f.io2110 && !(s.capabilities || []).includes('io2110')) return '';
+        // BIOS without a BMC entered: the way there is to enter it first; a declared « no BMC » means
+        // going to the machine, and no screen helps with that.
+        if (f.bmc && (s.bmc || {}).absent) return '';
+        if ((f.driver || f.config || f.bmc) && !tabAvailable(f.bmc ? 'bmc' : 'config')) return '';
+        const label = f.bmc ? T((s.bmc || {}).configured ? 'apt_fix_bios' : 'apt_fix_bios_nobmc') : f.monitoring ? T('apt_fix_membw') : T('drv_fix');
+        if (f.monitoring) return ' <a href="/monitoring#nodes/' + esc(s.id) + '">' + esc(label) + '</a>';
+        return ' <a href="#" data-ns="aptfix" data-action="' + esc(action) + '">' + esc(label) + '</a>';
+    }
+    // Opens the Configuration tab and brings the element whose id starts with `prefix` + node id
+    // into view (rendered asynchronously by settings.html: wait for it, bounded).
+    function goConfigTarget(id, elId) {
+        showTab('config');
+        if (typeof window.cfgSection === 'function') window.cfgSection(id, /^ndcores_/.test(elId) ? 'coeurs' : /^io_/.test(elId) ? 'io2110' : 'reseau');
+        let n = 0;
+        const t = setInterval(() => {
+            const el = document.getElementById(elId);
+            if (el || ++n > 60) { clearInterval(t); if (el) el.scrollIntoView({block: 'center', behavior: 'smooth'}); }
+        }, 100);
+    }
+    function goAptFix(id, action) {
+        const f = APT_FIX[action] || {};
+        if (f.driver) goDriver(id, f.driver);
+        else if (f.bmc) showTab('bmc');
+        else if (f.config === 'ndcores_') goConfigTarget(id, 'ndcores_' + id);
+        else if (f.config === 'io_') goConfigTarget(id, 'io_' + id + '_huge');
+    }
+
     // Kernel-managed IRQs: the host driver `irq_managed` (NODE_AGENT.md §4.6) puts the boot parameter
     // on the node's boot line. It never reboots: the outcome says a reboot is still REQUIRED, and the
     // drivers section of the sheet (and the node card) shows it pending. Pure, tested on its own
@@ -448,6 +611,127 @@
         const fx = b.querySelector('[data-ns="apt-irq-fix"]');
         const irqLine = ((j.sheet || {}).lines || []).find(l => l.key === 'irq');
         if (fx && irqLine) fx.onclick = () => fixManagedIrq(id, irqLine, fx, fx.parentNode.querySelector('[data-ns="apt-irq-msg"]'));
+    }
+
+    // ─── Accès distant (BMC) ───────────────────────────────────────────────────────────────
+    // Before 2026-12-06 the BMC could only be entered while ENROLLING a node: once enrolled, no
+    // screen showed it, and the vendor (iDRAC or iLO) could not be chosen anywhere. The form writes
+    // through POST /api/nodes/<id>/ilo; the password never comes back to the browser, an empty
+    // field keeps the stored one. Rendered once per opening: the 10 s refresh would wipe a typing.
+    function bmcEl() { return document.getElementById('noeud-bmc'); }
+    // Third choice « none »: the operator DECLARES the machine has no BMC — the « BMC non renseigné »
+    // warning goes away (decided 2026-12-06: warn by default, but let it be dismissed for good).
+    const BMC_CHOICES = BMC_VENDORS.map(v => v[0]).concat(['none']);
+    function bmcFormHtml(b) {
+        b = b || {};
+        const vendor = b.absent ? 'none' : (BMC_VENDORS.some(v => v[0] === b.vendor) ? b.vendor : 'hpe');
+        const i = BMC_CHOICES.indexOf(vendor), none = vendor === 'none';
+        const state = b.absent ? esc(T('bmc_absent_state')) : b.configured ? esc(bmcName(b) + ' · ' + b.host) : esc(T('bmc_none_hint'));
+        const off = none ? ' ns-off' : '';
+        return '<div class="ns-sec-head"><h3>' + esc(T('sec_bmc')) + '</h3></div>'
+            + '<p class="meta" data-bmc="state">' + state + '</p>'
+            + '<div class="ctl-segtabs ns-bmc-vendor" role="radiogroup" aria-label="' + esc(T('bmc_vendor')) + '" style="--n:' + BMC_CHOICES.length + ';--i:' + i + '">'
+            + '<span class="ctl-segtabs-ind" aria-hidden="true"></span>'
+            + BMC_CHOICES.map(v => '<button type="button" class="ctl-segtab' + (v === vendor ? ' on' : '') + '" role="radio" aria-checked="'
+                + (v === vendor) + '" data-bmc="vendor" data-v="' + v + '">' + esc(T('bmc_vendor_' + v)) + '</button>').join('')
+            + '</div>'
+            + '<div class="ns-bmc-grid' + off + '" data-bmc-creds>'
+            + '<label>' + esc(T('bmc_host')) + '<input class="ctl-input" data-bmc="host" autocomplete="off" spellcheck="false" value="' + esc(b.host || '') + '" placeholder="192.0.2.50"></label>'
+            + '<label>' + esc(T('bmc_user')) + '<input class="ctl-input" data-bmc="user" autocomplete="off" spellcheck="false" value="' + esc(b.user || '') + '" placeholder="' + (vendor === 'dell' ? 'root' : 'Administrator') + '"></label>'
+            + '<label class="ns-bmc-wide">' + esc(T('bmc_password')) + '<input class="ctl-input" data-bmc="password" type="password" autocomplete="new-password"'
+            + (b.has_password ? ' placeholder="' + esc(T('bmc_password_kept')) + '"' : '') + '></label></div>'
+            + '<div class="ns-bmc-btns">'
+            + '<button type="button" class="btn btn-blue" data-bmc="save">' + esc(T('bmc_save')) + '</button>'
+            + '<button type="button" class="btn' + off + '" data-bmc="test" data-bmc-creds>' + esc(T('bmc_test')) + '</button>'
+            + '<button type="button" class="btn' + off + '" data-bmc="console" data-bmc-creds>' + esc(T('bmc_console')) + '</button>'
+            + ((b.configured || b.absent) ? '<button type="button" class="btn btn-red ns-bmc-clear" data-bmc="clear">' + esc(T('bmc_clear')) + '</button>' : '')
+            + '</div><p class="ns-bmc-result" role="status" aria-live="polite"></p>';
+    }
+    function renderBmc(s) {
+        const el = bmcEl();
+        if (el) el.innerHTML = bmcFormHtml(s.bmc);
+    }
+    function bmcForm() {
+        const el = bmcEl(), q = (k) => el.querySelector('[data-bmc="' + k + '"]');
+        const on = el.querySelector('[data-bmc="vendor"].on');
+        return {ilo_host: q('host').value.trim(), ilo_user: q('user').value.trim(),
+                ilo_password: q('password').value, bmc_vendor: on ? on.dataset.v : 'hpe'};
+    }
+    function bmcSay(txt, col) {
+        const out = bmcEl() && bmcEl().querySelector('.ns-bmc-result');
+        if (out) { out.textContent = txt; out.style.color = col || ''; }
+    }
+    async function bmcPost(id, body) {
+        const r = await fetch('/api/nodes/' + id + '/ilo', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status));
+    }
+    // After a write: the sheet is read again so its machine line and the form say what is STORED.
+    async function bmcReload(id, txt, col) {
+        try {
+            const s = await (await fetch('/api/nodes/' + id + '/sheet')).json();
+            if (current !== id || !s.ok) return;
+            lastSheet = s;
+            render(s, false);
+            renderBmc(s);
+        } catch (_) { /* the message below still says what happened */ }
+        bmcSay(txt, col);
+    }
+    async function bmcAction(id, what, btn) {
+        if (what === 'vendor') {
+            const box = btn.parentNode;
+            box.querySelectorAll('[data-bmc="vendor"]').forEach((b, i) => {
+                const on = b === btn;
+                b.classList.toggle('on', on);
+                b.setAttribute('aria-checked', on ? 'true' : 'false');
+                if (on) box.style.setProperty('--i', i);
+            });
+            const none = btn.dataset.v === 'none';
+            bmcEl().querySelectorAll('[data-bmc-creds]').forEach(x => x.classList.toggle('ns-off', none));
+            return;
+        }
+        if (what === 'console') {
+            const host = bmcForm().ilo_host.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+            if (!host) { bmcSay(T('bmc_need_host'), APT_COL.bad); return; }
+            // iLO: its HTML5 console page; iDRAC: its home page (the console opens from there).
+            const path = bmcForm().bmc_vendor === 'hpe' ? '/irc.html' : '/';
+            const w = window.open('https://' + host + path, 'bobi_bmc_console_' + host, 'width=1100,height=760,resizable=yes,scrollbars=yes');
+            if (!w) bmcSay(T('bmc_popup_blocked'), APT_COL.warn);
+            return;
+        }
+        const f = bmcForm();
+        if (what === 'save' && f.bmc_vendor === 'none') {
+            btn.disabled = true;
+            try { await bmcPost(id, {bmc_vendor: 'none'}); await bmcReload(id, T('bmc_saved'), APT_COL.ok); }
+            catch (e) { bmcSay('✕ ' + Tf('load_err', {e: e.message}), APT_COL.bad); }
+            finally { if (document.body.contains(btn)) btn.disabled = false; }
+            return;
+        }
+        if ((what === 'save' || what === 'test') && !(f.ilo_host && f.ilo_user)) { bmcSay(T('bmc_need_host'), APT_COL.bad); return; }
+        btn.disabled = true;
+        try {
+            if (what === 'clear') {
+                const go = window.mxlConfirm
+                    ? await window.mxlConfirm({title: T('bmc_clear_title'), message: T('bmc_clear_confirm'),
+                                               confirmLabel: T('bmc_clear'), cancelLabel: T('cancel')})
+                    : window.confirm(T('bmc_clear_confirm'));
+                if (!go) return;
+                await bmcPost(id, {clear: true});
+                await bmcReload(id, T('bmc_cleared'), APT_COL.ok);
+                return;
+            }
+            // « Tester » tests what is on screen: it saves first, like the enrolment panel.
+            bmcSay(T(what === 'test' ? 'bmc_testing' : 'bmc_saving'));
+            await bmcPost(id, f);
+            if (what === 'save') { await bmcReload(id, T('bmc_saved'), APT_COL.ok); return; }
+            const r = await fetch('/api/nodes/' + id + '/ilo/test', {method: 'POST'});
+            const j = await r.json().catch(() => ({}));
+            await bmcReload(id, (j.ok ? '✓ ' : '✕ ') + (j.msg || j.error || ('HTTP ' + r.status)), j.ok ? APT_COL.ok : APT_COL.bad);
+        } catch (e) {
+            bmcSay('✕ ' + Tf('load_err', {e: e.message}), APT_COL.bad);
+        } finally {
+            if (document.body.contains(btn)) btn.disabled = false;
+        }
     }
 
     // ─── Boîte de confirmation ─────────────────────────────────────────────────────────────
@@ -599,23 +883,29 @@
         const a = e.target.closest && e.target.closest('#node_sheet [data-ns]');
         if (!a || current == null) return;
         const what = a.dataset.ns, id = current;
-        if (what === 'close') { e.preventDefault(); close(); }
-        else if (what === 'config') { e.preventDefault(); goConfig(id); }
+        if (what === 'tab') { e.preventDefault(); showTab(a.dataset.tab); }
+        else if (what === 'drvfix') { e.preventDefault(); goDriver(id, a.dataset.kind); }
+        else if (what === 'aptfix') { e.preventDefault(); goAptFix(id, a.dataset.action); }
         else if (what === 'ifaces') { e.preventDefault(); goIfaces(id); }
         else if (what === 'cpu') { e.preventDefault(); goCpu(id); }
         else if (what === 'build') { e.preventDefault(); goBuild(); }
         else if (what === 'reboot' || what === 'poweroff') { e.preventDefault(); confirmPower(id, what); }
     });
-    document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && current != null && !document.querySelector('.ns-dlg')
-            && sheetEl() && sheetEl().contains(document.activeElement)) close();
+    document.addEventListener('click', (e) => {
+        const b = e.target.closest && e.target.closest('#noeud-bmc [data-bmc]');
+        if (!b || current == null || b.tagName !== 'BUTTON') return;
+        e.preventDefault();
+        bmcAction(current, b.dataset.bmc, b);
     });
 
     window.NodeSheet = {
-        open, close, confirmPower,
+        open, close, confirmPower, showTab,
+        get tab() { return tab; },
+        get driversTodo() { return driversTodo; },
+        get driverStates() { return driverStates; },
         // Appelé par dessinerTopologieCluster après chaque rendu du schéma.
         afterTopology() { bindTopology(); markSelected(); },
         _dur: dur, _recDisabled: recDisabled, _airText: airText, _verdict: verdict, _nameMatches: nameMatches, _imagesHtml: imagesHtml,
-        _aptitudeHtml: aptitudeHtml, _irqFixOutcome: irqFixOutcome,
+        _aptitudeHtml: aptitudeHtml, _irqFixOutcome: irqFixOutcome, _bmcFormHtml: bmcFormHtml, _bmcName: bmcName, _driverShown: driverShown, _aptFixLink: aptFixLink, _setLastSheet(s) { lastSheet = s; },
     };
 })();

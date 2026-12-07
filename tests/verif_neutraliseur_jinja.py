@@ -60,7 +60,7 @@ CAS = [
 
 def main():
     if not tc._node_dispo():
-        print("node introuvable — contrôle sauté (comme le fait template_check lui-même)")
+        print("SKIP(tool): node not found - nothing checked (template_check itself does the same)")
         return 0
     dossier = tempfile.mkdtemp(prefix="verif-neutraliseur-")
     for nom, src, _ in CAS:

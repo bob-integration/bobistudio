@@ -36,7 +36,7 @@ def cas(nom, cond, detail=""):
 
 
 if not os.path.exists(PATCH):
-    print("    (sous-module 2110_io absent : garde sans objet)")
+    print("SKIP(component): 2110_io submodule absent - nothing checked")
     sys.exit(0)
 src = open(PATCH).read()
 

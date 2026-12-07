@@ -167,7 +167,9 @@ def resume_after_boot(node_id, name, grace_s=45):
             if not doc or doc.get("status") in req[1]:
                 still.append(vmid)          # toujours absent, ou on ne sait pas : on n'essaie pas
                 continue
-            ok = bool(deployer_script(vmid, type_, dc.get("params") or {}))
+            from .ops_journal import auto_actor
+            ok = bool(deployer_script(vmid, type_, dc.get("params") or {},
+                                      actor=auto_actor("host_driver_gate")))
             (started if ok else failed).append(vmid)
             time.sleep(1)
         if started or failed:

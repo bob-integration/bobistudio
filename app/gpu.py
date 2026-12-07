@@ -20,6 +20,7 @@ sans GPU sont détectés une fois (nvidia-smi absent) puis re-sondés rarement, 
 boucle dans le vide.
 """
 import logging
+from .live_state import runs_in_monitor  # web role: runs in the monitor process
 import time
 
 from .host_ops import ssh_run
@@ -156,6 +157,7 @@ def measure_host(host):
     return gpus or None
 
 
+@runs_in_monitor("gpu.sample_all", wait_s=15)
 def sample_all(force=False):
     """Échantillonne le GPU de chaque nœud (throttlé `gpu_sample_interval_s`, défaut 5 s).
     Appelée depuis `surveillance`. No-op tant que l'intervalle n'est pas écoulé. Les nœuds sans
@@ -175,7 +177,11 @@ def sample_all(force=False):
         nid = n["id"]; host = n["host"]
         if not force and nid in _absent and (now_m - _absent[nid]) < recheck:
             continue
-        gpus = measure_host(host)
+        try:
+            gpus = measure_host(host)
+        except Exception as e:      # one node that raises must not skip the nodes after it
+            log.warning("gpu: node %s not sampled (%s)", nid, e)
+            continue
         if gpus:
             _absent.pop(nid, None)
             _last[nid] = {"gpus": gpus, "ts": time.time()}
@@ -187,3 +193,9 @@ def sample_all(force=False):
 def latest():
     """{node_id -> {"gpus":[...], "ts":...}} pour les nœuds porteurs d'un GPU."""
     return dict(_last)
+
+
+# Shared with the web process (app/live_state.py): filled by the sampler, read by the routes.
+from . import live_state as _live_state                                       # noqa: E402
+
+_live_state.share(globals(), "gpu", ("_last",))

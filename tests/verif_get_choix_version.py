@@ -184,8 +184,8 @@ def main():
 # L'abstention est ANNONCÉE avec le marqueur NON MESURÉ, et non silencieuse : une garde qui se
 # taît quand sa dépendance manque devient une garde inerte que personne ne remarque.
 if os.geteuid() != 0:
-    print("NON MESURÉ : ce banc exige root (get.sh pose des services systemd). "
-          "Aucun contrôle exécuté.")
+    print("SKIP(root): this file needs root (get.sh installs systemd services). "
+          "No check was run.")
     sys.exit(0)
 
 if __name__ == "__main__":

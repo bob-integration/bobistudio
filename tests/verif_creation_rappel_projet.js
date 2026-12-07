@@ -105,6 +105,7 @@ function loadCart(confirmAnswer, confirmDelayMs) {
         const sanitizeHostname = s => s;
         const defaultDeployParams = () => ({});
         const _ccRowFormatOverride = () => null;
+        const _ccBlockedHtml = () => '';   // a node fits (the blocked case: verif_creation_noeud_manquant.js)
         const _createSetWarn = m => hooks.warn.push(m);
         const renderCart = () => hooks.rendered++;
         const _resetStep2 = () => hooks.reset++;

@@ -691,15 +691,21 @@ def start_scheduler(interval=20):
     _sched_started = True
 
     def _loop():
+        from . import liveness
         while True:
             try:
                 from .database import db_tx_pending_due
                 due = db_tx_pending_due(time.strftime("%Y-%m-%dT%H:%M"))
-                for vmid in sorted({p["vmid"] for p in due}):
+
+                def _apply(vmid):
                     log.info("fenêtre de maintenance TX : application planifiée du bac de %s", vmid)
                     apply_pending(vmid, actor="scheduler")
+                # One engine whose batch fails must not postpone the batches of the others.
+                if liveness.completed(*liveness.each("tx-maintenance",
+                                                     sorted({p["vmid"] for p in due}), _apply, log=log)):
+                    liveness.beat("tx-maintenance", interval)
             except Exception as e:
-                log.warning("tx_maintenance scheduler: %s", e)
+                liveness.fail("tx-maintenance", log, e)
             time.sleep(interval)
 
     threading.Thread(target=_loop, daemon=True, name="tx-maintenance").start()

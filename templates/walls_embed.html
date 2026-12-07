@@ -17,7 +17,7 @@
   color:inherit; cursor:pointer; min-height:36px; }
 #wl-embed .wl-chip.active { border-color:var(--accent, #5b8cff); background:var(--accent-soft, rgba(80,140,255,0.15)); }
 #wl-embed .wl-scroll { overflow-x:auto; border:1px solid var(--border-soft); border-radius:8px; }
-#wl-embed table { width:100%; min-width:900px; border-collapse:collapse; font-size:0.9em; }
+#wl-embed table { width:100%; min-width:1180px; border-collapse:collapse; font-size:0.9em; }
 #wl-embed th { text-align:left; color:var(--text-muted); font-weight:500; padding:8px; border-bottom:1px solid var(--border-soft); }
 #wl-embed td { padding:10px 8px; border-bottom:1px solid var(--border-soft); vertical-align:top; }
 #wl-embed tr.wl-proposed td { background:var(--accent-soft, rgba(80,140,255,0.08)); }
@@ -32,15 +32,26 @@
 #wl-embed select { min-height:36px; }
 #wl-embed .wl-legend { color:var(--text-muted); font-size:0.85em; display:flex; flex-direction:column; gap:3px; }
 #wl-embed .wl-empty { color:var(--text-muted); padding:16px 0; }
+#wl-embed .wl-alert { border:1px solid var(--status-stopped-fg); border-radius:8px; padding:10px 14px; }
+#wl-embed .wl-alert strong { color:var(--status-stopped-fg); }
+#wl-embed .wl-more { margin-top:8px; min-height:32px; padding:4px 12px; }
+#wl-embed tr.wl-detail td { background:var(--accent-soft, rgba(80,140,255,0.06)); }
+#wl-embed .wl-chain { display:flex; gap:10px; align-items:stretch; flex-wrap:wrap; }
+#wl-embed .wl-col { display:flex; flex-direction:column; gap:8px; flex:2 1 340px; }
+#wl-embed .wl-stage { border:1px solid var(--border-soft); border-radius:8px; padding:8px 12px; display:flex;
+  flex-direction:column; gap:2px; flex:1 1 220px; min-width:0; }
+#wl-embed .wl-arrow { align-self:center; color:var(--text-muted); font-size:1.2em; }
 </style>
 <div id="wl-embed">
   <p class="wl-lead">{{ _('section.walls.lead') }}</p>
+  <div id="wl-alert"></div>
   <div id="wl-props" aria-live="polite"></div>
   <div class="wl-bar" role="group" aria-label="{{ _('section.walls.filter') }}">
     <span>{{ _('section.walls.filter') }}</span>
     <button type="button" class="wl-chip active" data-f="all"></button>
     <button type="button" class="wl-chip" data-f="sharded"></button>
     <button type="button" class="wl-chip" data-f="proposed"></button>
+    <button type="button" class="wl-chip" data-f="watch"></button>
   </div>
   <div class="wl-scroll">
     <table>
@@ -50,15 +61,22 @@
         <th>{{ _('section.walls.col_node') }}</th>
         <th>{{ _('section.walls.col_level') }}</th>
         <th>{{ _('section.walls.col_rate') }}</th>
+        <th>{{ _('section.walls.col_delay') }}</th>
         <th>{{ _('section.walls.col_deadlines') }}</th>
         <th>{{ _('section.walls.col_saturation') }}</th>
+        <th>{{ _('section.walls.col_pooling') }}</th>
       </tr></thead>
-      <tbody id="wl-rows"><tr><td colspan="7" class="wl-empty">{{ _('section.loading') }}</td></tr></tbody>
+      <tbody id="wl-rows"><tr><td colspan="9" class="wl-empty">{{ _('section.loading') }}</td></tr></tbody>
     </table>
   </div>
   <div class="wl-legend">
     <span>{{ _('section.walls.legend_colors') }}</span>
+    <span>{{ _('section.walls.legend_rows') }}</span>
     <span>{{ _('section.walls.legend_level') }}</span>
+    <span>{{ _('section.walls.legend_cores') }}</span>
+    <span>{{ _('section.walls.legend_delay') }}</span>
+    <span>{{ _('section.walls.legend_deadlines') }}</span>
+    <span>{{ _('section.walls.legend_settings') }}</span>
   </div>
 </div>
 <script src="/static/js/walls.js?v={{ asset_v('js/walls.js') }}"></script>

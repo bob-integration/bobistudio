@@ -393,6 +393,62 @@ def record_library(op, plugin_type, kind, name, vmid=None, actor=None):
         return None
 
 
+LIFECYCLE_OPS = ("create", "deploy", "restart", "recreate", "destroy")
+
+
+def container_snapshot(vmid):
+    """Container context FROZEN for the journal, read from the database.
+
+    Take it BEFORE a destructive operation: once `detruire_container` has removed the row,
+    nothing left in the database says what was destroyed (hostname, instance_uuid, plugin type,
+    project), and the line would carry a bare vmid — a handle that is reassigned."""
+    c, dc = _container_ctx(vmid)
+    return {"vmid": vmid, "instance_uuid": c.get("instance_uuid"), "hostname": c.get("hostname"),
+            "project_id": c.get("project_id"), "plugin_type": (dc or {}).get("type"),
+            "node_id": c.get("node_id")}
+
+
+def record_lifecycle(op, vmid, actor=None, snapshot=None, ok=None, detail=None,
+                     plugin_type=None, node_id=None):
+    """Lifecycle operation on a container: create / deploy / restart / recreate / destroy.
+
+    ★ `actor` IS RESOLVED BY THE CALLER, IN THE REQUEST THREAD. Every lifecycle route returns at
+      once and dispatches into a `threading.Thread`, where no request context remains: resolving
+      the author here would record every human gesture as "automatic". The view therefore calls
+      `current_actor()` and passes the result down. `None` means "internal call" — resolved here,
+      which outside a request is `auto` (the watch loop, a cascade), and that is a fact too.
+
+    ★ `snapshot` = `container_snapshot(vmid)` taken BEFORE the operation. Mandatory on a destroy
+      (the row is gone when the line is written); optional elsewhere, where the row is read here.
+
+    `ok` False marks a failed operation (the gesture happened, it is a fact). Never raises."""
+    try:
+        if not ENABLED or op not in LIFECYCLE_OPS:
+            return None
+        if actor is None:
+            actor = current_actor()
+        snap = dict(snapshot) if isinstance(snapshot, dict) else container_snapshot(vmid)
+        host = snap.get("hostname")
+        ptype = plugin_type or snap.get("plugin_type")
+        c = {"instance_uuid": snap.get("instance_uuid"), "hostname": host,
+             "project_id": snap.get("project_id")}
+        info = {"op": op, "host": host, "type": ptype}
+        if ok is not None:
+            info["ok"] = bool(ok)
+        if detail:
+            info["detail"] = str(detail)
+        nid = node_id if node_id is not None else snap.get("node_id")
+        if nid is not None:
+            info["node_id"] = nid
+        details = {"lifecycle": info}
+        return _insert(vmid, c, {"type": ptype}, actor, "lifecycle", "lifecycle/" + op,
+                       host or (("#%s" % vmid) if vmid is not None else None), details,
+                       render_details("lifecycle", details, lang=_install_lang()))
+    except Exception:
+        log.exception("ops_journal: lifecycle %s line for #%s not written", op, vmid)
+        return None
+
+
 NATIVE_ENDPOINT = "native-gui"
 
 
@@ -459,6 +515,15 @@ def _value(v, lang):
 def render_details(category, details, lang=None, plugin_type=None):
     """Phrase lisible d'une ligne, dans `lang`. Jamais une valeur numérique (il n'y en a pas)."""
     details = details or {}
+    if "lifecycle" in details:
+        lc = details["lifecycle"] or {}
+        s = _t("opsj.lifecycle." + str(lc.get("op")), lang,
+               host=lc.get("host") or "—", type=lc.get("type") or "—")
+        if lc.get("ok") is False:
+            s += " " + _t("opsj.lifecycle.failed", lang)
+        if lc.get("detail"):
+            s += SEP_EVENT + str(lc["detail"])
+        return s
     if "library" in details:
         lb = details["library"] or {}
         return _t("opsj.library." + str(lb.get("op")), lang, name=lb.get("name") or "—", kind=lb.get("kind") or "—")

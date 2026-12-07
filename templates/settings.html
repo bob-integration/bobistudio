@@ -17,6 +17,7 @@
     <button class="tab"        id="set-group-btn-labtally"  onclick="switchSetGroup('labtally')">{{ _('settings.group.labels_tally') }}</button>
     <button class="tab"        id="set-group-btn-alarmes"   onclick="switchSetGroup('alarmes')">{{ _('settings.group.alarms') }}</button>
     <button class="tab"        id="set-group-btn-medias"    onclick="switchSetGroup('medias')">{{ _('settings.group.media') }}</button>
+    <button class="tab"        id="set-group-btn-plugins"   onclick="switchSetGroup('plugins')">{{ _('settings.group.plugins') }}</button>
     <button class="tab"        id="set-group-btn-protocoles" onclick="switchSetGroup('protocoles')">{{ _('settings.group.protocols_panels') }}</button>
     <button class="tab"        id="set-group-btn-nmos"      onclick="switchSetGroup('nmos')">{{ _('settings.group.nmos') }}</button>
     <button class="tab"        id="set-group-btn-systeme"   onclick="switchSetGroup('systeme')">{{ _('settings.group.system') }}</button>
@@ -41,6 +42,8 @@
     <button class="tab"        id="set-tab-btn-jetons"   onclick="switchSetTab('jetons')">{{ _('settings.tab.api_tokens') }}</button>
     <button class="tab"        id="set-tab-btn-database" onclick="switchSetTab('database')">{{ _('settings.tab.database') }}</button>
     <button class="tab"        id="set-tab-btn-projets"  onclick="switchSetTab('projets')">{{ _('settings.tab.projects') }}</button>
+    <button class="tab"        id="set-tab-btn-noeuds_vue" onclick="switchSetTab('noeuds_vue')">{{ _('settings.tab.nodes_overview') }}</button>
+    <button class="tab"        id="set-tab-btn-noeuds"    onclick="switchSetTab('noeuds')">{{ _('settings.tab.nodes') }}</button>
     <button class="tab"        id="set-tab-btn-reseau"    onclick="switchSetTab('reseau')">{{ _('settings.tab.network') }}</button>
     <button class="tab"        id="set-tab-btn-cpu"       onclick="switchSetTab('cpu')">{{ _('settings.tab.cpu') }}</button>
     <button class="tab"        id="set-tab-btn-mxl"       onclick="switchSetTab('mxl')">MXL</button>
@@ -49,7 +52,9 @@
     {% if has_perm('audio_plugins.manage') and audio_service %}{% set _lv2t = _('settings.tab.lv2') %}
     <button class="tab"        id="set-tab-btn-lv2"       onclick="switchSetTab('lv2')">{{ 'Plugins audio' if _lv2t == 'settings.tab.lv2' else _lv2t }}</button>
     {% endif %}
-    <button class="tab"        id="set-tab-btn-pip"       onclick="switchSetTab('pip')">{{ _('settings.tab.pip') }}</button>
+    {% if pip_tab %}
+    <button class="tab"        id="set-tab-btn-pip"       onclick="switchSetTab('pip')">{{ _('settings.pip.title') }}</button>
+    {% endif %}
     <button class="tab"        id="set-tab-btn-fonts"     onclick="switchSetTab('fonts')">{{ _('settings.tab.fonts') }}</button>
     {% if has_perm('settings.edit') %}
     <button class="tab"        id="set-tab-btn-deploiement" onclick="switchSetTab('deploiement')">{{ _('settings.tab.deployment') }}</button>
@@ -57,8 +62,13 @@
     {% if has_perm('media.manage') %}
     <button class="tab"        id="set-tab-btn-media_registry" onclick="switchSetTab('media_registry')">{{ _('settings.tab.media_registry') }}</button>
     {% endif %}
+    <button class="tab"        id="set-tab-btn-emplacements" onclick="switchSetTab('emplacements')">{{ _('settings.tab.emplacements') }}</button>
     {# ── Core plugins (services infrastructure) ── #}
     {% for tab in core_tabs %}
+    <button class="tab" id="set-tab-btn-{{tab.nav_tab}}" onclick="switchSetTab('{{tab.nav_tab}}')">{{tab.label}}</button>
+    {% endfor %}
+    {# ── Plugin tabs (`ui.settings_tab`): only for installed, enabled plugins ── #}
+    {% for tab in plugin_tabs %}
     <button class="tab" id="set-tab-btn-{{tab.nav_tab}}" onclick="switchSetTab('{{tab.nav_tab}}')">{{tab.label}}</button>
     {% endfor %}
     <button class="tab"        id="set-tab-btn-labels"    onclick="switchSetTab('labels')">{{ _('settings.tab.labels') }}</button>
@@ -70,7 +80,7 @@
     {% if has_perm('settings.edit') %}
     <button class="tab"        id="set-tab-btn-mail" onclick="switchSetTab('mail')">{{ _('settings.tab.mail') }}</button>
     <button class="tab"        id="set-tab-btn-journalisation" onclick="switchSetTab('journalisation')">{{ _('settings.tab.journalisation') }}</button>
-    <button class="tab"        id="set-tab-btn-plugins"   onclick="switchSetTab('plugins')">Plugins</button>
+    <button class="tab"        id="set-tab-btn-plugins"   onclick="switchSetTab('plugins')">{{ _('settings.tab.plugins_installed') }}</button>
     <button class="tab"        id="set-tab-btn-catalogue" onclick="switchSetTab('catalogue')">{{ _('catalogue.title') }}</button>
     <button class="tab"        id="set-tab-btn-recette"   onclick="switchSetTab('recette')">{{ _('recette.title') }}</button>
     <button class="tab"        id="set-tab-btn-securite"  onclick="switchSetTab('securite')">{{ _('settings.tab.securite') }}</button>
@@ -1072,6 +1082,9 @@ async function fontDelete(f) {
         <div id="web_mode_etat" style="margin-top:var(--space-3)"></div>
     </div>
 
+    {# `securite-mtls` : cible du geste « passer en mTLS » de l'assistant. Le testeur s'arrêtait
+       sur « Accès web » (navigateur → contrôleur), qui n'est pas ce réglage-là. #}
+    <div id="securite-mtls">
     <h2>{{ _('settings.securite.ca_title') }}</h2>
     <div class="form">
         <div id="securite-ca" class="meta">{{ _('settings.securite.loading') }}</div>
@@ -1079,8 +1092,10 @@ async function fontDelete(f) {
 
     <h2 style="margin-top:var(--space-6)">{{ _('settings.securite.nodes_title') }}</h2>
     <div class="form">
+        <div class="meta" style="margin-bottom:var(--space-3)">{{ _('settings.securite.nodes_intro') }}</div>
         <div id="securite-nodes" class="meta">{{ _('settings.securite.loading') }}</div>
         <div class="meta" style="margin-top:var(--space-3)">{{ _('settings.securite.rebuild_hint') }}</div>
+    </div>
     </div>
 </div>
 {% endif %}
@@ -1211,56 +1226,50 @@ async function fontDelete(f) {
         </div>
     </div>
 
-    {# STARTUP SPLASH (2026-11-24) : what an output shows while its plugin opens the inputs. One
-       setting for the cluster, only the name differs per container — cf. app/splash.py. #}
-    <h2>{{ _('settings.splash.title') }}</h2>
-    <div class="meta" style="margin-bottom:var(--space-3)">{{ _('settings.splash.intro') }}</div>
-    <div class="form splash-form">
-        <div class="splash-layout">
-            <div class="splash-fields">
-                <div class="identity-field">
-                    <label>{{ _('settings.splash.enabled') }}</label>
-                    <button type="button" id="s_splash_enabled" class="ctl-push ctl-push--led" role="switch"
-                            aria-pressed="true" onclick="this.setAttribute('aria-pressed', this.getAttribute('aria-pressed') !== 'true'); apercuSplash()">{{ _('settings.splash.enabled_on') }}</button>
-                </div>
-                <div class="identity-field">
-                    <label for="s_splash_bg">{{ _('settings.splash.bg') }}</label>
-                    <input type="color" id="s_splash_bg" class="ctl-color" value="#000000" oninput="apercuSplash()">
-                </div>
-                <div class="identity-field">
-                    <label for="s_splash_logo_pct">{{ _('settings.splash.logo_pct') }}</label>
-                    <input type="number" id="s_splash_logo_pct" min="0" max="90" step="1" value="25" oninput="apercuSplash()">
-                    <p class="identity-hint">{{ _('settings.splash.logo_pct_help') }}</p>
-                </div>
-                <div class="identity-field">
-                    <label for="s_splash_text">{{ _('settings.splash.text') }}</label>
-                    <select id="s_splash_text" onchange="apercuSplash()">
-                        <option value="none">{{ _('settings.splash.text_none') }}</option>
-                        <option value="name">{{ _('settings.splash.text_name') }}</option>
-                        <option value="custom">{{ _('settings.splash.text_custom') }}</option>
-                    </select>
-                    <input type="text" id="s_splash_text_custom" class="identity-input" maxlength="120"
-                           placeholder="{{ _('settings.splash.text_custom_ph') }}" oninput="apercuSplash()">
-                </div>
-                <div class="identity-field">
-                    <label for="s_splash_text_pct">{{ _('settings.splash.text_pct') }}</label>
-                    <input type="number" id="s_splash_text_pct" min="1" max="30" step="1" value="5" oninput="apercuSplash()">
-                </div>
-                <div class="identity-field">
-                    <label for="s_splash_text_color">{{ _('settings.splash.text_color') }}</label>
-                    <input type="color" id="s_splash_text_color" class="ctl-color" value="#ffffff" oninput="apercuSplash()">
-                </div>
-            </div>
-            <div class="splash-preview-wrap">
-                <canvas id="splash-preview" width="640" height="360" aria-label="{{ _('settings.splash.preview') }}"></canvas>
-                <p class="identity-hint">{{ _('settings.splash.preview_help') }}</p>
-            </div>
+</div>
+
+{# ── Emplacements: the functional identity external control addresses (core since 2026-12-06,
+   was in the Ember+ service tab). Script: rafraichirRoles() and its helpers below. ── #}
+<div id="set-tab-emplacements" class="set-tab-content" style="display:none">
+    <h2>{{ _('settings.roles.title') }}</h2>
+    <div class="form">
+        <div class="meta">{{ _('settings.roles.intro') }}</div>
+        <!-- Ménage en bloc : le bouton n'apparaît QUE s'il y a des emplacements hors ligne,
+             et son libellé porte leur nombre — un bouton de purge qui ne dit pas combien il
+             va supprimer ne se clique pas en confiance. -->
+        <div class="row" id="roles_purge_row" style="margin-top:var(--space-2)" hidden>
+            <button class="btn btn-red" onclick="purgerRolesHorsLigne()" id="roles_purge_btn"></button>
+            <span class="meta" style="align-self:center">{{ _('settings.roles.purge_hint') }}</span>
         </div>
-        <p class="identity-hint">{{ _('settings.splash.applies') }}</p>
-        <div class="identity-actions">
-            <button class="btn btn-green" type="button" onclick="enregistrerSplash()">{{ _('settings.splash.save') }}</button>
-            <span id="save-splash-result" class="meta"></span>
+        <div class="table-wrap" style="margin-top:var(--space-3)">
+        <table id="roles_table" style="width:100%; border-collapse:collapse; font-size:0.9em; min-width:min(760px, 100%);">
+            <thead>
+                <tr style="color:var(--text-muted); text-align:left;">
+                    <th style="padding:var(--space-2); border-bottom:1px solid var(--border); width:4rem">{{ _('settings.roles.num') }}</th>
+                    <th style="padding:var(--space-2); border-bottom:1px solid var(--border)">{{ _('settings.roles.key') }}</th>
+                    <th style="padding:var(--space-2); border-bottom:1px solid var(--border)">{{ _('settings.roles.label') }}</th>
+                    <th style="padding:var(--space-2); border-bottom:1px solid var(--border); width:150px">{{ _('settings.roles.expect_type') }}</th>
+                    <th style="padding:var(--space-2); border-bottom:1px solid var(--border); width:230px">{{ _('settings.roles.container') }}</th>
+                    <th style="padding:var(--space-2); border-bottom:1px solid var(--border); width:150px">{{ _('settings.roles.state') }}</th>
+                    <th style="padding:var(--space-2); border-bottom:1px solid var(--border); width:3rem"></th>
+                </tr>
+            </thead>
+            <tbody id="roles_tbody"></tbody>
+        </table>
         </div>
+        <!-- Les emplacements ne se créent plus tout seuls : sans cet indice, un conteneur
+             déployé n'aurait aucun moyen de signaler qu'il n'a pas encore d'identité. -->
+        <div class="meta" id="roles_sans_emplacement" style="margin-top:var(--space-3)" hidden></div>
+        <div class="row" style="margin-top:var(--space-3); align-items:flex-end">
+            <div class="field" style="max-width:9rem"><label>{{ _('settings.roles.num') }}</label>
+                <input type="number" id="role_new_num" min="1" max="999999" placeholder="{{ _('settings.roles.new_num_ph') }}"></div>
+            <div class="field"><label>{{ _('settings.roles.label') }}</label>
+                <input type="text" id="role_new_label" placeholder="{{ _('settings.roles.new_label_ph') }}"></div>
+            <div class="field"><label>{{ _('settings.roles.container') }}</label>
+                <select id="role_new_container"></select></div>
+            <button class="btn btn-green" onclick="creerRole()">{{ _('settings.roles.create') }}</button>
+        </div>
+        <div class="meta" style="margin-top:var(--space-2)">{{ _('settings.roles.num_help') }}</div>
     </div>
 </div>
 
@@ -1282,6 +1291,13 @@ async function fontDelete(f) {
 {% else %}
 {% include tab.tab_template %}
 {% endif %}
+{% endfor %}
+
+{# ── Plugin tabs: the plugin writes the content, the core owns the panel (id, visibility) ── #}
+{% for tab in plugin_tabs %}
+<div id="set-tab-{{tab.nav_tab}}" class="set-tab-content" style="display:none" data-plugin="{{tab.type}}">
+{{ tab.html }}
+</div>
 {% endfor %}
 
 <!-- ═══ Onglet Réseau (Ethernet + ST 2110 + PTP) ════════════ -->
@@ -1405,13 +1421,8 @@ async function fontDelete(f) {
         <h2>{{ _('settings.net.overview_title') }}</h2>
         <div class="meta" style="margin-bottom:var(--space-3)">{{ _('settings.net.cluster_desc')|safe }}</div>
         <div class="meta" style="margin-bottom:var(--space-2)">{{ _('settings.node_sheet.hint') }}</div>
-        <!-- Fiche d'un nœud au clic sur sa carte (static/node_sheet.js) -->
-        <div class="ns-layout">
-            <div id="cluster_topo" class="meta">{{ _('settings.loading') }}</div>
-            <aside id="node_sheet" class="ns-sheet" hidden></aside>
-        </div>
-        <link rel="stylesheet" href="/static/css/node_sheet.css?v={{ asset_v('css/node_sheet.css') }}">
-        <script src="/static/node_sheet.js?v={{ asset_v('node_sheet.js') }}"></script>
+        <!-- Un clic sur une carte ouvre la page du nœud, onglet Nœuds (static/node_sheet.js) -->
+        <div id="cluster_topo" class="meta">{{ _('settings.loading') }}</div>
     </div>
 
     <!-- Sous-onglet Interfaces nœuds : carte par-NIC d'UN nœud (rôles + BMC + débit + SFP) -->
@@ -1517,6 +1528,8 @@ async function fontDelete(f) {
                     <div id="ptp_status_gm" class="meta" style="font-family:var(--font-mono); font-size:0.85em">—</div></div>
             </div>
             <div id="ptp_status_ntp_conflict" class="meta" style="margin-top:var(--space-2); color:var(--status-warning-fg); display:none"></div>
+            <!-- BMCA (engine images with patch_ptp_bmca_*): master selection and why. Filled by _ptpRenderBmca. -->
+            <div id="ptp_bmca_panel" style="display:none; margin-top:var(--space-3); padding-top:var(--space-3); border-top:1px solid var(--border-soft)"></div>
         </div>
         <!-- Offset au grandmaster (ptp4l, du port SLAVE du nœud choisi) -->
         <div style="background:var(--bg-card); border:1px solid var(--border); border-radius:6px; padding:var(--space-2) var(--space-3)">
@@ -1563,22 +1576,6 @@ async function fontDelete(f) {
 <div id="set-tab-mxl" class="set-tab-content" style="display:none">
     <h2>{{ _('settings.mxl.title') }}</h2>
 
-    <!-- Tissu de composition : auto-sharding des multiviews saturés -->
-    <div style="background:var(--bg-card); border:1px solid var(--border); border-radius:8px; padding:var(--space-3); margin:var(--space-3) 0 var(--space-4)">
-        <h3 style="margin-top:0">{{ _('settings.doc.tissu_de_composition_auto_sharding')|safe }}</h3>
-        <div class="meta" style="margin-bottom:var(--space-2)">{{ _('settings.doc.quand_un_multiview_sature_sa_latence_pro')|safe }}</div>
-        <div class="row" style="align-items:flex-end; gap:var(--space-4); flex-wrap:wrap">
-            <label style="display:flex; align-items:center; gap:8px">
-                <input type="checkbox" id="s_fabric_auto"> {{ _('settings.st.enable_auto_sharding') }}
-            </label>
-            <div class="field" style="max-width:240px">
-                <label for="s_fabric_budget_ms">{{ _('settings.st.frame_budget_ms_beyond_saturated') }}</label>
-                <input type="number" id="s_fabric_budget_ms" min="5" max="100" step="1">
-            </div>
-            <button class="btn btn-blue" onclick="enregistrerFabric()">{{ _('settings.st.save') }}</button>
-            <span id="fabric_msg" class="meta"></span>
-        </div>
-    </div>
 
     <div class="meta" style="margin:0 0 var(--space-4)">{{ _('settings.doc.le_detail_des_multiviews_shardes_chemin_')|safe }}</div>
 
@@ -1858,6 +1855,8 @@ async function fontDelete(f) {
             <select id="s_mxl_audio_grain_us" style="width:320px"
                     onchange="fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mxl_audio_grain_us:Number(this.value)})})">
                 <option value="1000">{{ _('settings.mxl.grain_1ms') }}</option>
+                <option value="250">{{ _('settings.mxl.grain_250us') }}</option>
+                <option value="125">{{ _('settings.mxl.grain_125us') }}</option>
             </select>
             <div class="meta" style="margin-top:var(--space-1)">{{ _('settings.mxl.grain_hint') }}</div>
         </div>
@@ -2253,11 +2252,66 @@ async function fontDelete(f) {
     </div>
 </div>
 
+<!-- ═══ Onglet Vue d'ensemble des nœuds (2026-12-06) : chiffres, schéma, « À régler » ═══
+     Rendu par static/nodes_overview.js ; le détail réseau reste dans Réseau → Vue d'ensemble. -->
+<div id="set-tab-noeuds_vue" class="set-tab-content" style="display:none">
+    <div id="nodes_overview"><span class="meta">{{ _('settings.loading') }}</span></div>
+    <link rel="stylesheet" href="/static/css/nodes_overview.css?v={{ asset_v('css/nodes_overview.css') }}">
+    <script src="/static/nodes_overview.js?v={{ asset_v('nodes_overview.js') }}"></script>
+</div>
+
+<!-- ═══ Onglet Nœuds : la page de chaque nœud enrôlé (2026-12-06) ═══════════
+     Liste à gauche, page à droite : la fiche (static/node_sheet.js), l'accès distant, la
+     configuration (#nodes-list, rendu par rafraichirNodes) et le retrait. Adresse : #noeuds/<id>. -->
+<div id="set-tab-noeuds" class="set-tab-content" style="display:none">
+    <div class="nd-layout">
+        <nav id="noeuds-index" class="nd-index" aria-label="{{ _('settings.nodes_page.list_aria') }}"><span class="meta">{{ _('settings.loading') }}</span></nav>
+        <div class="nd-page">
+            <aside id="node_sheet" class="ns-sheet ns-sheet--page" hidden></aside>
+            {% if has_perm('settings.edit') %}
+            <section id="noeud-bmc" class="nd-box" aria-label="{{ _('settings.node_sheet.sec_bmc') }}"></section>
+            <section id="noeud-config" class="nd-box" aria-labelledby="noeud-config-t">
+                <h3 id="noeud-config-t">{{ _('settings.nodes_page.config') }}</h3>
+                <div id="nodes-list">{{ _('settings.loading') }}</div>
+            </section>
+            {% endif %}
+        </div>
+    </div>
+    {% if has_perm('settings.edit') %}
+    <!-- Réglage COMMUN à tous les nœuds : replié, pour ne pas s'afficher sous chaque onglet de la page. -->
+    <details class="nd-commun" style="margin-top:var(--space-5)">
+    <summary style="cursor:pointer; font-weight:600">{{ _('settings.recovery.title') }}</summary>
+    <!-- ── Auto-recovery au reboot d'un nœud ─────────────────────────────── -->
+    <div style="background:var(--bg-card); border:1px solid var(--border); border-radius:8px; padding:var(--space-3); margin:0 0 var(--space-4)">
+        <div class="meta" style="margin-bottom:var(--space-2)">{{ _('settings.recovery.desc') }}</div>
+        <div class="row" style="align-items:flex-end; gap:var(--space-4); flex-wrap:wrap">
+            <label class="toggle-inline">
+                <input type="checkbox" class="ios-toggle" id="s_auto_recovery_enabled">
+                {{ _('settings.recovery.enable') }}
+            </label>
+            <div class="field" style="max-width:200px">
+                <label for="s_auto_recovery_grace_s">{{ _('settings.recovery.grace') }}</label>
+                <input type="number" id="s_auto_recovery_grace_s" min="0" max="600" step="5">
+            </div>
+            <div class="field" style="max-width:200px">
+                <label for="s_auto_recovery_max_attempts">{{ _('settings.recovery.attempts') }}</label>
+                <input type="number" id="s_auto_recovery_max_attempts" min="1" max="10" step="1">
+            </div>
+            <button class="btn btn-blue" onclick="enregistrerAutoRecovery()">{{ _('settings.recovery.save') }}</button>
+            <span id="auto_recovery_msg" class="meta"></span>
+        </div>
+    </div>
+    </details>
+    {% endif %}
+    <link rel="stylesheet" href="/static/css/node_sheet.css?v={{ asset_v('css/node_sheet.css') }}">
+    <script src="/static/node_sheet.js?v={{ asset_v('node_sheet.js') }}"></script>
+</div>
+
 <!-- ═══ Onglet Déploiement ════════════════════════════════════ -->
 {% if has_perm('settings.edit') %}
 <div id="set-tab-deploiement" class="set-tab-content" style="display:none">
     <div class="subtabs">
-        <button class="subtab active" id="deploy-btn-nodes"     onclick="switchDeployTab('nodes')">{{ _('settings.subtab.nodes') }}</button>
+        <button class="subtab active" id="deploy-btn-enroll"    onclick="switchDeployTab('enroll')">{{ _('settings.subtab.add_node') }}</button>
         <button class="subtab"        id="deploy-btn-build"     onclick="switchDeployTab('build')">Build</button>
         <button class="subtab"        id="deploy-btn-newserver" onclick="switchDeployTab('newserver')">{{ _('settings.subtab.newserver') }}</button>
         <button class="subtab"        id="deploy-btn-fleet"     onclick="switchDeployTab('fleet')">{{ _('settings.subtab.fleet') }}</button>
@@ -2316,7 +2370,7 @@ async function fontDelete(f) {
          Ce sont des éléments cluster/orchestrateur, pas par-nœud (la prép par-nœud est sur la carte
          du nœud, onglet Nœuds). -->
     <hr style="border:none; border-top:1px solid var(--border); margin:var(--space-5) 0">
-    <div style="background:var(--bg-card); border:1px solid var(--border); border-radius:8px; padding:var(--space-3); margin-bottom:var(--space-4)">
+    <div id="deploy-images" style="background:var(--bg-card); border:1px solid var(--border); border-radius:8px; padding:var(--space-3); margin-bottom:var(--space-4)">
         <h3 style="margin-top:0">{{ _('settings.deploy.docker_images') }}</h3>
         <div class="meta" style="margin-bottom:var(--space-2)">{{ _('settings.doc.images_partagees_des_conteneurs_bobi_com')|safe }}</div>
         <div class="row" style="align-items:center; gap:var(--space-2); margin-bottom:var(--space-2)">
@@ -2404,36 +2458,11 @@ async function fontDelete(f) {
     </div>
     </div><!-- /deploy-tab-build -->
 
-    <!-- Sous-onglet Nœuds : hôtes Docker (cluster) + création de conteneurs Docker (MTL) -->
-    <div id="deploy-tab-nodes" style="display:none">
-    <h2>{{ _('settings.st.execution_nodes') }}</h2>
-    <div class="meta" style="margin-bottom:var(--space-4)">{{ _('settings.doc.un_nud_un_hote_qui_execute_les_conteneur')|safe }}</div>
-
-    <!-- ── Auto-recovery au reboot d'un nœud ─────────────────────────────── -->
-    <div style="background:var(--bg-card); border:1px solid var(--border); border-radius:8px; padding:var(--space-3); margin:0 0 var(--space-4)">
-        <h3 style="margin-top:0">{{ _('settings.recovery.title') }}</h3>
-        <div class="meta" style="margin-bottom:var(--space-2)">{{ _('settings.recovery.desc') }}</div>
-        <div class="row" style="align-items:flex-end; gap:var(--space-4); flex-wrap:wrap">
-            <label class="toggle-inline">
-                <input type="checkbox" class="ios-toggle" id="s_auto_recovery_enabled">
-                {{ _('settings.recovery.enable') }}
-            </label>
-            <div class="field" style="max-width:200px">
-                <label for="s_auto_recovery_grace_s">{{ _('settings.recovery.grace') }}</label>
-                <input type="number" id="s_auto_recovery_grace_s" min="0" max="600" step="5">
-            </div>
-            <div class="field" style="max-width:200px">
-                <label for="s_auto_recovery_max_attempts">{{ _('settings.recovery.attempts') }}</label>
-                <input type="number" id="s_auto_recovery_max_attempts" min="1" max="10" step="1">
-            </div>
-            <button class="btn btn-blue" onclick="enregistrerAutoRecovery()">{{ _('settings.recovery.save') }}</button>
-            <span id="auto_recovery_msg" class="meta"></span>
-        </div>
-    </div>
-
-    <!-- ── Zone 1 : nœuds enrôlés ─────────────────────────────────────────── -->
-    <h3>{{ _('settings.st.enrolled_nodes') }}</h3>
-    <div id="nodes-list" style="margin-bottom:var(--space-6)">{{ _('settings.loading') }}</div>
+    <!-- Sous-onglet « Ajouter un nœud » : enrôlement (jeton, USB, BMC, UEFI) et autres voies.
+         Les nœuds enrôlés se gèrent dans l'onglet Nœuds depuis le 2026-12-06. -->
+    <div id="deploy-tab-enroll" style="display:none">
+    <h2>{{ _('settings.subtab.add_node') }}</h2>
+    <div class="meta" style="margin-bottom:var(--space-4)">{{ _('settings.nodes_page.enroll_intro') }}</div>
 
     <!-- ── Zone 2 : enrôlements en attente (jetons) ───────────────────────── -->
     <h3 style="display:flex; align-items:center; gap:var(--space-3); flex-wrap:wrap">
@@ -2550,7 +2579,7 @@ async function fontDelete(f) {
             <span id="s_kernel_msg" class="meta"></span>
         </div>
     </div>
-    </div><!-- /deploy-tab-nodes -->
+    </div><!-- /deploy-tab-enroll -->
 
     <!-- Sous-onglet Nouveau serveur : hébergement + installation d'un nœud depuis zéro -->
     <div id="deploy-tab-newserver" style="display:none">
@@ -3260,6 +3289,28 @@ async function fontDelete(f) {
   <div class="cat-sec">
     <h3 class="cat-sec-t">Bobi.Studio</h3>
     <div id="cat-core" class="cat-core meta">{{ _('settings.loading') }}</div>
+  </div>
+
+  {# ★ FILTRE PAR ÉTAT (testeur, 2026-12-06). Une liste unique mêlait les mises à jour de ce qui
+     est installé et les paquets jamais installés : on lisait « tout est déjà là » ou « rien
+     n'est installé ». Une seule page, mais l'état se choisit — et se compte. #}
+  <div class="filter-bar" id="cat-filtres" style="margin-bottom:0">
+    <span class="filter-label">{{ _('catalogue.filter_state') }}</span>
+    <span class="filter-group" role="group" aria-label="{{ _('catalogue.filter_state') }}">
+      <button type="button" class="filter-chip active" data-cat-filtre="tout" aria-pressed="true">{{ _('catalogue.filter_all') }} <span data-cat-n="tout"></span></button>
+      <button type="button" class="filter-chip" data-cat-filtre="installe" aria-pressed="false">{{ _('catalogue.filter_installed') }} <span data-cat-n="installe"></span></button>
+      <button type="button" class="filter-chip" data-cat-filtre="maj" aria-pressed="false">{{ _('catalogue.filter_updates') }} <span data-cat-n="maj"></span></button>
+      <button type="button" class="filter-chip" data-cat-filtre="absent" aria-pressed="false">{{ _('catalogue.filter_absent') }} <span data-cat-n="absent"></span></button>
+    </span>
+    <span class="filter-sep"></span>
+    <input type="search" class="filter-search" id="cat-recherche" placeholder="{{ _('catalogue.search_ph') }}"
+           aria-label="{{ _('catalogue.search_ph') }}">
+    <span class="filter-sep"></span>
+    <span class="filter-label">{{ _('catalogue.sort') }}</span>
+    <select class="filter-select" id="cat-tri" aria-label="{{ _('catalogue.sort') }}">
+      <option value="nom">{{ _('catalogue.sort_name') }}</option>
+      <option value="etat">{{ _('catalogue.sort_state') }}</option>
+    </select>
   </div>
 
   <div class="cat-sec">
@@ -4141,7 +4192,7 @@ function ctlPlan() {
         bloc.length ? bloc.join('\n') : T('settings.controls.plan_empty');
 }
 
-const SET_TABS = ['branding', 'proxmox', 'mcast', 'users', 'database', 'projets', 'reseau', 'cpu', 'mxl', 'video', 'audio'{% if has_perm('audio_plugins.manage') and audio_service %}, 'lv2'{% endif %}, 'pip', 'fonts'{% if has_perm('settings.edit') %}, 'deploiement'{% endif %}{% if has_perm('media.manage') %}, 'media_registry'{% endif %}{% for tab in core_tabs %}, '{{tab.nav_tab}}'{% endfor %}, 'labels', 'tally', 'controles', 'services', 'alarmes', 'src_alarmes'{% if has_perm('settings.edit') %}, 'roles'{% endif %}{% if has_perm('settings.edit') %}, 'jetons'{% endif %}{% if has_perm('settings.edit') %}, 'mail', 'journalisation', 'plugins', 'catalogue', 'recette', 'securite', 'acces_publics', 'report'{% endif %}{% if has_perm('containers.delete') %}, 'raz'{% endif %}];
+const SET_TABS = ['branding', 'proxmox', 'mcast', 'users', 'database', 'projets', 'noeuds_vue', 'noeuds', 'reseau', 'cpu', 'mxl', 'video', 'audio'{% if has_perm('audio_plugins.manage') and audio_service %}, 'lv2'{% endif %}{% if pip_tab %}, 'pip'{% endif %}, 'fonts'{% if has_perm('settings.edit') %}, 'deploiement'{% endif %}{% if has_perm('media.manage') %}, 'media_registry'{% endif %}, 'emplacements'{% for tab in core_tabs %}, '{{tab.nav_tab}}'{% endfor %}{% for tab in plugin_tabs %}, '{{tab.nav_tab}}'{% endfor %}, 'labels', 'tally', 'controles', 'services', 'alarmes', 'src_alarmes'{% if has_perm('settings.edit') %}, 'roles'{% endif %}{% if has_perm('settings.edit') %}, 'jetons'{% endif %}{% if has_perm('settings.edit') %}, 'mail', 'journalisation', 'plugins', 'catalogue', 'recette', 'securite', 'acces_publics', 'report'{% endif %}{% if has_perm('containers.delete') %}, 'raz'{% endif %}];
 
 // ─── Groupes de menus (niveau 0) — refonte menus Réglages ───────────────────
 // Chaque groupe liste ses onglets (niveau 1) ; on les filtre à ceux PRÉSENTS dans SET_TABS
@@ -4158,8 +4209,10 @@ const SET_GROUPS = [
     // « rdma » = onglet du service services/rdma/ : il règle le CÂBLAGE PHYSIQUE entre nœuds
     // (interfaces, chemins, débits), pas un protocole de contrôle — sa place est auprès de Réseau,
     // pas noyé entre NMOS, Ember+ et TSL.
-    {id: 'nodes',      tabs: ['reseau', 'rdma', 'cpu', 'deploiement']},
-    {id: 'signal',     tabs: ['mxl', 'video', 'audio', 'lv2', 'pip', 'fonts']},
+    // « noeuds_vue » d'abord : la vue d'ensemble avant d'entrer dans un onglet. « noeuds » : la page
+    // de chaque nœud. « deploiement » ne garde que ce qui AJOUTE ou MET À JOUR (2026-12-06).
+    {id: 'nodes',      tabs: ['noeuds_vue', 'noeuds', 'reseau', 'rdma', 'cpu', 'deploiement']},
+    {id: 'signal',     tabs: ['mxl', 'video', 'audio', 'lv2', 'fonts']},
     // « Labels & Tally » : NOMMER un flux et dire QUI EST À L'ANTENNE sont la même question
     // d'exploitation, posée sur le même objet — le signal. Le tally n'était réglable que depuis
     // l'onglet du protocole TSL, ce qui le cachait derrière un TRANSPORT : il est consommé par
@@ -4173,11 +4226,18 @@ const SET_GROUPS = [
     // « Base des médias » en tête : c'est le registre (identité, copies, intégrité) sur lequel
     // s'appuient le Gestionnaire de Médias et les players.
     {id: 'medias',     tabs: ['media_registry', 'files', 'media_manager', 'storage']},
+    // « Plugins » : managing them (« Installés ») and setting each one up, in one place. A
+    // plugin's tab is added below, one per installed and enabled plugin that declares
+    // `ui.settings_tab`. « Signal & Format » held them first, but it answers « what runs on the
+    // bus », and a multiview is not a format.
+    {id: 'plugins',    tabs: ['plugins']},
         // « nmos » a son PROPRE groupe : ce n'est plus un protocole de contrôle parmi d'autres mais le
     // socle par lequel le produit se décrit, se fait piloter et pilote les autres. Le laisser dans
     // Protocoles obligeait à empiler sept rubriques dans un seul panneau.
     {id: 'nmos',       tabs: ['nmos']},
-    {id: 'protocoles', tabs: [{% for tab in core_tabs if tab.nav_tab not in ['files', 'media_manager', 'storage', 'alertes', 'rdma', 'nmos'] %}'{{tab.nav_tab}}',{% endfor %}]},
+    // « emplacements » (core, 2026-12-06): what panels and external tools address. It lived in the
+    // Ember+ tab, so it did not exist without the Ember+ service.
+    {id: 'protocoles', tabs: ['emplacements', {% for tab in core_tabs if tab.nav_tab not in ['files', 'media_manager', 'storage', 'alertes', 'rdma', 'nmos'] %}'{{tab.nav_tab}}',{% endfor %}]},
     // « alertes » = onglet du service services/alerting/ : il appartient au groupe Système (à côté
     // d'Alarmes, qui règle la DÉTECTION quand lui règle la DÉLIVRANCE), pas aux protocoles.
     // « acces_publics » va avec Sécurité, et pas ailleurs : ce sont les seules portes du
@@ -4188,8 +4248,20 @@ const SET_GROUPS = [
     // parce que la veille des mises à jour est le second — mais il n'appartient à aucun des deux.
     // « report » ferme le groupe : c'est l'écran vers lequel on va quand plus rien d'autre
     // n'a aidé, et il ne se lit pas en passant.
-    {id: 'systeme',    tabs: ['services', 'alertes', 'mail', 'journalisation', 'plugins', 'catalogue', 'recette', 'database', 'projets', 'securite', 'acces_publics', 'report', 'raz']},
+    {id: 'systeme',    tabs: ['services', 'alertes', 'mail', 'journalisation', 'catalogue', 'recette', 'database', 'projets', 'securite', 'acces_publics', 'report', 'raz']},
 ].map(g => ({...g, tabs: g.tabs.filter(t => SET_TABS.includes(t))}));
+// Every plugin tab goes to « Plugins ». The PiP templates follow the multiview's tab: only the
+// multiview reads them (`pip_tab` is false without it).
+(() => {
+    const g = SET_GROUPS.find(x => x.id === 'plugins');
+    {{ plugin_tabs_js|tojson }}.forEach(p => {
+        if (SET_TABS.includes(p.nav_tab)) g.tabs.push(p.nav_tab);
+    });
+    if (SET_TABS.includes('pip')) {
+        const i = g.tabs.indexOf('plugin_multiview');
+        g.tabs.splice(i < 0 ? g.tabs.length : i + 1, 0, 'pip');
+    }
+})();
 
 // ── Rapport de problème ────────────────────────────────────────────────────────────────────
 // CE QUI EST MONTRÉ EST CE QUI PART. Les lignes affichées sont celles que le fichier porte, et
@@ -5948,11 +6020,16 @@ function _setMajHash(onglet, sous) {
 }
 
 function _setLireHash() {
-    let [onglet, sous] = (location.hash || '').replace(/^#/, '').split('/');
+    // `sous` garde la suite entière : l'onglet Nœuds y porte `<id>/<onglet de la page>`.
+    const _parts = (location.hash || '').replace(/^#/, '').split('/');
+    let onglet = _parts[0], sous = _parts.slice(1).join('/');
     // NMOS était un SOUS-ONGLET de « protocoles » ; il est devenu un groupe. Les liens déjà
     // partagés (documentation, favoris, tickets) pointent encore l'ancienne adresse : sans ce
     // repli ils retomberaient sur Ember+ sans rien dire.
     if (onglet === 'protocoles' && sous === 'nmos') { onglet = 'nmos'; sous = null; }
+    // Les nœuds enrôlés étaient dans Déploiement → Nœuds jusqu'au 2026-12-06 (liens de plugins,
+    // gestes d'installation, favoris) : l'ancienne adresse mène à leur onglet.
+    if (onglet === 'deploiement' && sous === 'nodes') { onglet = 'noeuds'; sous = null; }
     return {onglet: onglet || null, sous: sous || null};
 }
 
@@ -6272,6 +6349,8 @@ function setSearchOpen(i) {
     switchSetGroup(e.group);
     switchSetTab(e.tab);
     if (e.el) {
+        // Un réglage rangé dans un bloc replié (<details>) : le déplier, sinon on défile vers du vide.
+        for (let d = e.el.parentElement && e.el.parentElement.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true;
         e.el.scrollIntoView({block: 'center'});
         e.el.classList.add('set-search-hit');
         setTimeout(() => e.el.classList.remove('set-search-hit'), 2500);
@@ -6297,7 +6376,7 @@ function switchSetTab(name) {
         }
     });
     _setMajHash(name, null);
-    if (name === 'emberplus') { rafraichirEmberStatus(); rafraichirRoles(); }
+    if (name === 'emberplus') rafraichirEmberStatus();
     if (name === 'pupitres')  { rafraichirAtem(); rafraichirSkaarhoj(); }
     if (name === 'nmos')      rafraichirNmosStatus();
     if (name === 'media_registry' && window.mregLoad) window.mregLoad();
@@ -6305,6 +6384,7 @@ function switchSetTab(name) {
     if (name === 'protocoles') typeof rafraichirTsl === 'function' && rafraichirTsl();
     if (name === 'rdma')       typeof rafraichirRdma === 'function' && rafraichirRdma();
     if (name === 'labels')     labelsLoadNames();
+    if (name === 'emplacements') rafraichirRoles();
     if (name === 'tally')      tallyCharger();
     if (name === 'src_alarmes') chargerSrcAlarmes();
     if (name === 'controles')  ctlDocRender();
@@ -6351,7 +6431,10 @@ function switchSetTab(name) {
     }
     if (name === 'securite')  loadSecurite();
     if (name === 'deploiement') switchDeployTab(_activeDeployTab());
-    else if (typeof _stopNodesDotPoll === 'function') _stopNodesDotPoll();   // coupe le poll des voyants hors Déploiement
+    else if (name === 'noeuds') noeudsOuvrir();
+    else if (typeof _stopNodesDotPoll === 'function') _stopNodesDotPoll();   // coupe le poll des voyants hors Nœuds / Déploiement
+    if (name !== 'noeuds' && window.NodeSheet) { NodeSheet.close(); _noeudOuvert = null; }   // sa relecture de 10 s s'arrête
+    if (window.NodesOverview) { if (name === 'noeuds_vue') NodesOverview.open(); else NodesOverview.close(); }
     if (name !== 'reseau') _stopReseauPoll();   // coupe le poll de la Vue d'ensemble réseau hors onglet
     _syncGroupFor(name);   // garde le bouton de groupe parent en cohérence
 }
@@ -6550,10 +6633,10 @@ let _buildLoaded = false;
 // ─── Déploiement : sous-onglets Nœuds / Build / Nouveau serveur / Flotte ──
 // (« Local » dissous : la prép par-nœud est sur la carte du nœud, onglet Nœuds ; les prérequis
 //  orchestrateur — images d'exécution + montage — sont relocalisés sous Build.)
-const DEPLOY_TABS = ['nodes', 'build', 'newserver', 'fleet'];
+const DEPLOY_TABS = ['enroll', 'build', 'newserver', 'fleet'];
 function _activeDeployTab() {
     return document.querySelector('#set-tab-deploiement > .subtabs .subtab.active')
-        ?.id?.replace('deploy-btn-', '') || 'nodes';
+        ?.id?.replace('deploy-btn-', '') || 'enroll';
 }
 // Bloc « Agent <version> · MAJ dispo / à jour » d'un nœud (factorisé : rendu initial + poll in-place).
 function _nodeAgentHtml(n, bundled) {
@@ -6570,10 +6653,16 @@ let _nodesDotPoll = null;
 function _stopNodesDotPoll() { if (_nodesDotPoll) { clearInterval(_nodesDotPoll); _nodesDotPoll = null; } }
 async function majVoyantsNodes() {
     try {
-        const d = await (await fetch('/api/nodes')).json();
+        const d = await (await fetch('/api/nodes?light=1')).json();
         const bundled = d.agent_bundled || '';
-        window._nodesCache = d.nodes || [];   // `supprimerNode` lit containers/online ici (au clic)
+        // The light answer has no images nor pools: MERGE it into the full list loaded with the
+        // tab (the enrolment list reads those), never replace it. `supprimerNode` reads
+        // containers/online here (on click).
+        const byId = new Map((window._nodesCache || []).map(x => [x.id, x]));
+        window._nodesCache = (d.nodes || []).map(n => Object.assign(byId.get(n.id) || {}, n));
         (d.nodes || []).forEach(n => {
+            const di = document.getElementById('ndidot_' + n.id);
+            if (di) di.classList.toggle('on', !!n.online);
             const el = document.getElementById('nddot_' + n.id);
             if (el) {
                 el.style.background = n.online ? 'var(--status-running-fg)' : 'var(--status-stopped-fg)';
@@ -6600,7 +6689,7 @@ function switchDeployTab(name) {
         if (btn)   btn.classList.toggle('active', on);
     });
     if (name === 'build')     { chargerBuildOptions(); chargerImageBuildNode(); rafraichirImages(); rafraichirNoeudsImages(); rafraichirStoragePrereq(); registreCharger(); }
-    if (name === 'nodes')     { rafraichirNodes(); _nodesDotPoll = setInterval(majVoyantsNodes, 5000); }
+    if (name === 'enroll')    { rafraichirNodes(); _nodesDotPoll = setInterval(_enrollWatch, 5000); }
     if (name === 'newserver') rafraichirDeploiement();
     if (name === 'fleet')     { actualiserPeers(); rafraichirNoeudsImages(); }   // re-ping orchestrateurs + état images nœuds
 }
@@ -7153,77 +7242,262 @@ async function rafraichirNodes() {
         const bundled = d.agent_bundled || '';   // version d'agent embarquée dans l'orchestrateur
         const enrolled = nodes.filter(n => !n.pending_enroll);   // les jetons en attente → #enroll-list
         renderEnrollList(nodes);
-        if (!enrolled.length) { box.innerHTML = T('settings.js.no_node'); _restoreEnrollFromHash(); return; }
-        box.innerHTML = enrolled.map(n => {
-            // Badge d'images : ATTENDUES sur ce nœud (capacités) et absentes — `images_missing`
-            // (cf. routes/nodes.py). `image_ok` ne parle que de bobi-mtl : repli seulement si un
-            // vieux backend ne renvoie pas encore le champ, sinon tout nœud non-io2110 était rouge.
-            const miss = n.images_missing;
-            const ok = miss ? !miss.length : n.image_ok;
-            const missTxt = (miss || []).map(m => m.which + (m.tag ? ' (' + m.tag + ')' : '')).join(', ');
-            const badge = ok
-                ? '<span class="badge ready" title="' + T('settings.js.image_present_tip') + '">' + T('settings.js.image_ok') + '</span>'
-                : `<span class="badge stopped" title="${escapeHtml(missTxt || n.image_msg || '')}">${
-                     miss && miss.length
-                       ? escapeHtml((miss.length > 1 ? T('settings.js.images_absent') : T('settings.js.image_absent'))
-                                    + ' : ' + miss.map(m => m.which).join(', '))
-                       : T('settings.js.image_absent')}</span>`;
-            const v = (x) => escapeHtml(x || '');
-            const dot = `<span id="nddot_${n.id}" title="${n.online ? 'en ligne' : ('hors ligne'+(n.last_seen_s!=null?' · vu il y a '+n.last_seen_s+'s':''))}" style="display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;vertical-align:middle;background:${n.online?'var(--status-running-fg)':'var(--status-stopped-fg)'}"></span>`;
-            return `<div style="background:var(--bg-card); border:1px solid var(--border); border-radius:8px; padding:var(--space-3); margin-bottom:var(--space-2)">
-              <div style="display:flex; justify-content:space-between; align-items:baseline; gap:var(--space-3); flex-wrap:wrap">
-                <div>${dot}<strong>${escapeHtml(n.name)}</strong>
-                  <span style="color:var(--text-muted)">· ${escapeHtml(n.host)} · ${escapeHtml(n.mtl_iface||'—')}</span> ${badge}
-                  <span class="meta">${n.containers||0} ${T('settings.js.containers_word')}</span>
-                  ${n.compute_cpuset ? `<span class="meta" title="${T('settings.js.core_pool_tip')}">· ${T('settings.js.cores_word')} ${escapeHtml(n.compute_cpuset)}${n.cores_pool?` (${n.cores_pool.used}/${n.cores_pool.total} ${T('settings.js.used_word')})`:''}</span>` : ''}
-                  ${(n.cores_pool && n.cores_pool.physical != null) ? `<span class="meta" title="${T('monitoring.cpu_psi_tip')}"${n.cores_pool.oversub?' style="color:var(--danger, #e5484d);font-weight:600"':''}>· ${T('monitoring.cpu_capacity_val').replace('{phys}', n.cores_pool.physical).replace('{ded}', n.cores_pool.physical_dedicated).replace('{free}', n.cores_pool.physical_free).replace('{shared}', n.cores_pool.shared_containers)}${n.cores_pool.oversub?' — '+T('monitoring.cpu_oversub'):''}</span>` : ''}</div>
-                <div style="display:flex; gap:var(--space-2); align-items:center; flex-wrap:wrap">
-                  <button class="btn" onclick="basculerEditNode(${n.id})">${T('settings.js.edit')}</button>
-                  <button class="btn btn-orange" onclick="NodeSheet.confirmPower(${n.id}, 'reboot')">${T('settings.node_sheet.reboot_btn')}</button>
-                  <button class="btn btn-red" onclick="NodeSheet.confirmPower(${n.id}, 'poweroff')">${T('settings.node_sheet.poweroff_btn')}</button>
-                  <button class="btn btn-red" onclick="supprimerNode(${n.id})">${T('settings.js.delete_word')}</button>
-                  <span class="meta" id="nddel_${n.id}"></span>
-                </div>
-              </div>
-              <div class="meta" style="margin-top:6px">
-                ${T('settings.js.node_docker_net')} <code>${v(n.docker_network) || '—'}</code> ·
-                MTL <code>${v(n.image) || '—'}</code> ·
-                ${T('settings.js.node_compute')} <code>${v(n.compute_image) || '—'}</code> ·
-                ${T('settings.js.node_media')} <code>${v(n.media_image) || '—'}</code> ·
-                ${T('settings.js.node_media_storage')} <code>${v(n.media_mount) || '—'}</code>
-              </div>
-              <div class="meta" id="ndagent_${n.id}" style="margin-top:4px">${_nodeAgentHtml(n, bundled)}</div>
-              ${_hdLigneGpu(n)}
-              ${_hdLigneDecklink(n)}
-              ${_hdLigneRt(n)}
-              ${_hdLigneIrq(n)}
-              ${_capFixHtml(n)}
-              ${(() => { const needsCfg = (!n.docker_network) || (n.mtl_capable && !n.mtl_iface);
-                return `<div style="margin-top:var(--space-2);display:flex;gap:var(--space-2);align-items:center;flex-wrap:wrap">
-                <button class="btn" onclick="basculerConfigNode(${n.id})">⚙ Configuration${needsCfg ? ' <span class="badge stopped">' + setT('settings.st.to_finalise') + '</span>' : ' <span class="badge ready">OK</span>'}</button>
-              </div>
-              <div id="ndcfg_${n.id}" style="display:none; margin-top:var(--space-2); padding:var(--space-2); background:var(--bg-input); border:1px solid var(--border-soft); border-radius:6px"></div>`; })()}
-              <div id="nde_${n.id}" style="display:none; margin-top:var(--space-2); border-top:1px solid var(--border); padding-top:var(--space-2)">
-                <div class="row" style="gap:var(--space-3); flex-wrap:wrap; align-items:flex-end">
-                  <div class="field"><label>${T('settings.deploy.docker_net')}</label><input id="nde_${n.id}_docker_network" value="${v(n.docker_network)}" placeholder="bobimacvlan"></div>
-                  <div class="field"><label>Image MTL</label><input id="nde_${n.id}_image" value="${v(n.image)}" placeholder="bobi-mtl:0.22.0"></div>
-                  <div class="field"><label>${T('settings.deploy.compute_image')}</label><input id="nde_${n.id}_compute_image" value="${v(n.compute_image)}" placeholder="bobi-compute:0.2"></div>
-                  <div class="field"><label>${T('settings.js.gpu_image_label')}</label><input id="nde_${n.id}_compute_gpu_image" value="${v(n.compute_gpu_image)}" placeholder="bobi-compute-gpu:0.1"></div>
-                  <div class="field" style="max-width:140px"><label>${T('settings.js.pool_cores')}</label><input id="nde_${n.id}_compute_cpuset" value="${v(n.compute_cpuset)}" placeholder="8-47"></div>
-                  <div class="field" style="max-width:130px"><label>lcores</label><input id="nde_${n.id}_lcores" value="${v(n.lcores)}" placeholder="auto" title="${T('settings.deploy.lcores_hint')}"></div>
-                </div>
-                <div class="row" style="gap:var(--space-3); flex-wrap:wrap; align-items:flex-end; margin-top:var(--space-2)">
-                  <div class="field"><label>${T('settings.deploy.media_image')}</label><input id="nde_${n.id}_media_image" value="${v(n.media_image)}" placeholder="bobi-media:0.1"></div>
-                  <div class="field"><label>${T('settings.deploy.media_storage')}</label><input id="nde_${n.id}_media_mount" value="${v(n.media_mount)}" placeholder="/srv/mxl-media"></div>
-                  <button type="button" class="btn btn-green" onclick="sauverNode(${n.id})">${T('settings.js.save_word')}</button>
-                  <span id="nde_${n.id}_msg" class="meta"></span>
-                </div>
-              </div>
-            </div>`;
-        }).join('');
+        const cur = _noeudsIndex(enrolled);          // la liste de l'onglet Nœuds + le nœud de la page
+        if (!box) { _noeudsPage(cur, false); return; }   // sans `settings.edit` : la fiche seule
+        if (!enrolled.length) { box.innerHTML = T('settings.js.no_node'); _noeudsRetirer(null); _noeudsPage(null); _restoreEnrollFromHash(); return; }
+        const cfgOuvert = (() => { const b = document.getElementById('ndcfg_' + cur); return !!b && b.style.display !== 'none'; })();
+        // La configuration du SEUL nœud de la page (avant le 2026-12-06 : une carte par nœud).
+        // La configuration du SEUL nœud de la page, en sections (maquette validée le 2026-12-06) :
+        // une ligne d'état sert de menu, une section affichée à la fois.
+        window._agentBundled = bundled;
+        box.innerHTML = enrolled.filter(n => n.id === cur).map(n => _cfgPage(n, bundled)).join('');
+        _cfgApplyStrip(cur);
+        _cfgDrvStates(cur);
         _restoreEnrollFromHash();
         _restoreGpuDet();
-    } catch (e) { box.textContent = T('settings.js.load_error_nodes'); }
+        _noeudsRetirer(enrolled.find(n => n.id === cur));
+        _noeudsPage(cur, cfgOuvert);
+    } catch (e) { if (box) box.textContent = T('settings.js.load_error_nodes'); }
+}
+
+// ─── Onglet Nœuds : liste à gauche, page du nœud à droite (2026-12-06) ──────────────────────────
+// Avant, les nœuds enrôlés vivaient dans Déploiement → Nœuds, au milieu de l'enrôlement, et le BMC
+// ne se saisissait qu'à l'enrôlement. `_noeudCourant` = le nœud choisi (adresse #noeuds/<id>),
+// `_noeudOuvert` = celui dont la page est ouverte (NodeSheet lit sa fiche toutes les 10 s),
+// `_noeudOnglet` = l'onglet de la page (adresse #noeuds/<id>/<onglet>, vue d'ensemble sans suffixe).
+let _noeudCourant = null, _noeudOuvert = null, _noeudOnglet = 'overview';
+function _noeudsAdresse(id) {
+    let a = String(id) + (_noeudOnglet && _noeudOnglet !== 'overview' ? '/' + _noeudOnglet : '');
+    if (_noeudOnglet === 'config' && _cfgSec[id]) a += '/' + _cfgSec[id];
+    return a;
+}
+function _noeudsItem(n) {
+    const needsCfg = (!n.docker_network) || (n.mtl_capable && !n.mtl_iface);   // même règle que la carte
+    const sub = [escapeHtml((n.containers || 0) + ' ' + T('settings.js.containers_word'))];
+    if (!n.online) sub.push('<span class="nd-item-warn">' + escapeHtml(T('settings.node_sheet.offline')) + '</span>');
+    if (needsCfg) sub.push('<span class="nd-item-warn">' + escapeHtml(setT('settings.st.to_finalise')) + '</span>');
+    // « Aucun BMC » déclaré (bmc_vendor = none) : l'exploitant le sait, on ne le lui répète plus.
+    if (!(n.ilo_host || '').trim() && n.bmc_vendor !== 'none') sub.push('<span class="nd-item-warn">' + escapeHtml(T('settings.nodes_page.no_bmc')) + '</span>');
+    return `<a href="#noeuds/${n.id}" class="nd-item"${n.id === _noeudCourant ? ' aria-current="page"' : ''}>
+      <span class="nd-item-top"><span class="nd-dot${n.online ? ' on' : ''}" id="ndidot_${n.id}" aria-hidden="true"></span><strong>${escapeHtml(n.name)}</strong><span class="meta">${escapeHtml(n.host || '')}</span></span>
+      <span class="nd-item-sub">${sub.join(' · ')}</span></a>`;
+}
+function _noeudsIndex(enrolled) {
+    const ids = enrolled.map(n => n.id);
+    if (!ids.includes(_noeudCourant)) _noeudCourant = ids.length ? ids[0] : null;
+    const nav = document.getElementById('noeuds-index');
+    if (nav) {
+        // Ajouter un nœud = Déploiement, présent seulement avec `settings.edit`.
+        const add = document.getElementById('set-tab-deploiement')
+            ? '<a href="#deploiement/enroll" class="meta">＋ ' + escapeHtml(T('settings.subtab.add_node')) + '</a>' : '';
+        nav.innerHTML = (enrolled.length ? enrolled.map(_noeudsItem).join('')
+                         : '<p class="meta">' + escapeHtml(T('settings.nodes_page.none')) + '</p>') + add;
+    }
+    return _noeudCourant;
+}
+// Ouvre la page du nœud `cur` — seulement quand l'onglet Nœuds est affiché : rafraichirNodes sert
+// aussi à « Ajouter un nœud », où ni la fiche ni l'adresse ne doivent bouger.
+function _noeudsPage(cur, cfgOuvert) {
+    const panel = document.getElementById('set-tab-noeuds');
+    if (!panel || panel.style.display === 'none') return;
+    if (cur == null) { if (window.NodeSheet) NodeSheet.close(); _noeudOuvert = null; return; }
+    const neuf = _noeudOuvert !== cur;
+    if (neuf) { _noeudOuvert = cur; _setMajHash('noeuds', _noeudsAdresse(cur)); if (window.NodeSheet) NodeSheet.open(cur, _noeudOnglet); }
+    // La configuration (lue sur le nœud) n'est dépliée que dans son onglet ; dépliée, elle le reste
+    // après un rafraîchissement.
+    const b = document.getElementById('ndcfg_' + cur);
+    if (b && b.style.display === 'none' && ((neuf && _noeudOnglet === 'config') || cfgOuvert)) basculerConfigNode(cur);
+}
+// Appelé par la page du nœud à chaque changement d'onglet (static/node_sheet.js).
+window.onNodeTab = function (id, onglet) {
+    _noeudOnglet = onglet;
+    if (id === _noeudOuvert) _setMajHash('noeuds', _noeudsAdresse(id));
+    const b = document.getElementById('ndcfg_' + id);
+    if (onglet === 'config' && b && b.style.display === 'none') basculerConfigNode(id);
+};
+// « 35 » ou « 35/config » → {id, onglet} ; onglet absent = celui en cours (passer d'un nœud à
+// l'autre garde l'onglet : comparer deux configurations ne doit pas ramener à la vue d'ensemble).
+function _noeudsLire(sous) {
+    const [id, onglet, section] = String(sous || '').split('/');
+    return {id: parseInt(id, 10) || null, onglet: onglet || null, section: section || null};
+}
+function _noeudsRetirer(n) {
+    const sec = document.getElementById('noeud-retirer');
+    if (!sec) return;
+    sec.hidden = !n;
+    sec.innerHTML = !n ? '' : `<h3>${escapeHtml(T('settings.nodes_page.remove_title'))}</h3>
+      <p class="meta">${escapeHtml(T('settings.nodes_page.remove_desc').replace('{name}', n.name))}</p>
+      <div style="display:flex; gap:var(--space-2); align-items:center; flex-wrap:wrap">
+        <button type="button" class="btn btn-red" onclick="supprimerNode(${n.id})">${escapeHtml(T('settings.nodes_page.remove_btn'))}</button>
+        <span class="meta" id="nddel_${n.id}"></span></div>`;
+}
+function noeudsOuvrir() {
+    const {id, onglet, section} = _noeudsLire(_setLireHash().sous);
+    if (id) _noeudCourant = id;
+    if (onglet) _noeudOnglet = onglet;
+    if (id && section) _cfgSec[id] = section;
+    rafraichirNodes();
+    _stopNodesDotPoll();
+    _nodesDotPoll = setInterval(majVoyantsNodes, 5000);
+}
+// ─── Configuration du nœud, en sections (2026-12-06) ──────────────────────────────────────────
+// Avant : une carte qui répétait l'en-tête, des boutons dépliant chacun une boîte sur place, puis
+// « ⚙ Configuration » dépliant un second panneau — trois couches, et deux sources qui se
+// contredisaient sur les images (inventaire de l'agent en tête, readiness en bas). Maintenant une
+// ligne d'état (une case par section, sa pastille, son résumé) sert de menu, et UNE section est
+// affichée. Le contenu des sections est celui d'avant (mêmes fonctions, mêmes identifiants), rangé.
+// Le choix est dans l'adresse : #noeuds/<id>/config/<section>.
+const CFG_SECS = ['pilotes', 'reseau', 'images', 'coeurs', 'capacites', 'io2110', 'noeud'];
+const _cfgSec = {};       // section CHOISIE par l'exploitant (sinon : la première qui a quelque chose à faire)
+const _cfgReady = {};     // dernier /readiness lu, par nœud
+function _cfgT(k) { return setT('settings.cfg.' + k); }
+function _cfgRows(rows) {
+    return '<dl class="ns-grid cfg-rows">' + rows.map(r => '<dt>' + escapeHtml(r[0]) + '</dt><dd>' + r[1] + '</dd>').join('') + '</dl>';
+}
+// Champs de l'ancien « Éditer », rangés par section. ⚠ `sauverNode` envoie TOUS les champs : ils
+// restent donc tous dans le DOM (sections masquées comprises), sinon un champ absent partirait vide.
+function _cfgEdit(id, key) {
+    const box = document.getElementById('nde_' + id + '_' + key);
+    if (box) box.style.display = (box.style.display === 'none') ? '' : 'none';
+}
+function _cfgEditBlock(id, key, fields) {
+    return `<div style="margin-top:var(--space-2)"><button type="button" class="btn" onclick="_cfgEdit(${id},'${key}')">${escapeHtml(_cfgT('edit'))}</button></div>
+      <div id="nde_${id}_${key}" class="cfg-edit" style="display:none">
+        <div class="row" style="gap:var(--space-3); flex-wrap:wrap; align-items:flex-end">${fields}</div>
+        <div class="row" style="gap:var(--space-2); align-items:center; margin-top:var(--space-2)">
+          <button type="button" class="btn btn-green" onclick="sauverNode(${id}, 'nde_${id}_${key}_msg')">${T('settings.js.save_word')}</button>
+          <span id="nde_${id}_${key}_msg" class="meta"></span></div></div>`;
+}
+function _cfgPage(n, bundled) {
+    const id = n.id;
+    const v = (x) => escapeHtml(x || '');
+    const code = (x) => x ? '<code>' + v(x) + '</code>' : '—';
+    const sec = (key, body) => `<section class="cfg-sec" data-cfgsec="${key}" id="ndsec_${id}_${key}">
+        <div class="cfg-sec-head"><h3>${escapeHtml(_cfgT('sec_' + key))}</h3><span class="meta">${escapeHtml(_cfgT('intro_' + key))}</span></div>${body}</section>`;
+    const loading = (key) => `<div id="ndsec_${id}_${key}_body"><span class="meta">${T('settings.js.reading_node')}</span></div>`;
+    const hidden = !_hdVisible(n, 'blackmagic') || !_hdVisible(n, 'nvidia');
+    return `<div class="cfg" id="cfg_${id}">
+      <div id="ndcfg_${id}" class="cfg-top" style="display:none"></div>
+      <nav class="cfg-strip" id="cfgstrip_${id}" aria-label="${escapeHtml(_cfgT('strip_aria'))}"></nav>
+      ${sec('pilotes', _hdLigneRt(n) + _hdLigneIrq(n) + _hdLigneGpu(n) + _hdLigneDecklink(n)
+            + (hidden ? `<p class="meta" style="margin-top:var(--space-2)">${escapeHtml(_cfgT('drivers_hidden'))}</p>` : ''))}
+      ${sec('reseau', _cfgRows([[T('settings.deploy.docker_net'), code(n.docker_network)]])
+            + _cfgEditBlock(id, 'reseau', `<div class="field"><label>${T('settings.deploy.docker_net')}</label><input id="nde_${id}_docker_network" value="${v(n.docker_network)}" placeholder="bobimacvlan"></div>`)
+            + loading('reseau'))}
+      ${sec('images', _cfgRows([[T('settings.deploy.compute_image'), code(n.compute_image)], [T('settings.js.gpu_image_label'), code(n.compute_gpu_image)],
+                                [T('settings.deploy.media_image'), code(n.media_image)], [T('settings.deploy.media_storage'), code(n.media_mount)],
+                                [T('settings.deploy.mtl_image'), code(n.image) + (n.image_pinned ? ' · ' + escapeHtml(T('settings.deploy.mtl_image_pinned')) : '')]])
+            + _cfgEditBlock(id, 'images',
+                `<div class="field"><label>${T('settings.deploy.compute_image')}</label><input id="nde_${id}_compute_image" value="${v(n.compute_image)}" placeholder="bobi-compute:0.2"></div>`
+              + `<div class="field"><label>${T('settings.js.gpu_image_label')}</label><input id="nde_${id}_compute_gpu_image" value="${v(n.compute_gpu_image)}" placeholder="bobi-compute-gpu:0.1"></div>`
+              + `<div class="field"><label>${T('settings.deploy.media_image')}</label><input id="nde_${id}_media_image" value="${v(n.media_image)}" placeholder="bobi-media:0.1"></div>`
+              + `<div class="field"><label>${T('settings.deploy.media_storage')}</label><input id="nde_${id}_media_mount" value="${v(n.media_mount)}" placeholder="/srv/mxl-media"></div>`
+              + `<div class="field"><label>${T('settings.deploy.mtl_image')}</label><input id="nde_${id}_image" value="${v(n.image)}" placeholder="bobi-mtl:0.22.0"></div>`
+              + `<div class="field"><label class="check" style="display:flex;align-items:center;gap:8px" title="${T('settings.deploy.mtl_image_pinned_hint')}"><input type="checkbox" class="ios-toggle" id="nde_${id}_image_pinned" ${n.image_pinned ? 'checked' : ''}> ${T('settings.deploy.mtl_image_pinned')}</label></div>`)
+            + loading('images'))}
+      ${sec('coeurs', _cfgRows([[T('settings.js.pool_cores'), code(n.compute_cpuset)], ['lcores', code(n.lcores)]])
+            + _cfgEditBlock(id, 'coeurs',
+                `<div class="field" style="max-width:140px"><label>${T('settings.js.pool_cores')}</label><input id="nde_${id}_compute_cpuset" value="${v(n.compute_cpuset)}" placeholder="8-47"></div>`
+              + `<div class="field" style="max-width:130px"><label>lcores</label><input id="nde_${id}_lcores" value="${v(n.lcores)}" placeholder="auto" title="${T('settings.deploy.lcores_hint')}"></div>`)
+            + `<div style="margin-top:var(--space-3);font-weight:600">${setT('settings.cores.titre')}
+                 <button type="button" class="btn" style="margin-left:6px;font-size:.85em" onclick="chargerCoeurs(${id}, true)">${setT('settings.cores.rafraichir')}</button></div>
+               <div id="ndcores_${id}" data-nom="${v(n.name)}"><span class="meta">${setT('settings.js.reading_node')}</span></div>`)}
+      ${sec('capacites', _capFixHtml(n))}
+      ${sec('io2110', loading('io2110'))}
+      ${sec('noeud', `<div class="meta" id="ndagent_${id}">${_nodeAgentHtml(n, bundled)}</div>
+            <div id="ndsec_${id}_noeud_body"></div>
+            <div id="noeud-retirer" class="cfg-remove" hidden></div>`)}
+    </div>`;
+}
+// Same points as the section's checklist (`_secChecklist(…, 'io2110')`): the tile and its section never disagree.
+function _io2110Ok(j) {
+    const io = j.io2110 || {}, mp = io.mtl_prep || {};
+    const hugeOK = !!mp.hugepages_size_ok && !!(io.hugepages && io.hugepages.total > 0);
+    return !!(io.iface_set && _ptpLine(io.ptp).ok === true && io.media_ip_ok
+              && hugeOK && mp.iommu_active && mp.vfio_present && mp.ice_present && !mp.reboot_needed);
+}
+// État de chaque section (pastille + résumé) : ce qu'on SAIT, « lecture… » tant qu'on ne sait pas.
+// Pur, hors DOM (tests/verif_config_sections.js).
+function _cfgStates(n, j, driversTodo, bundled) {
+    const S = (level, text) => ({level, text});
+    const caps = _nodeCaps(n), out = {};
+    out.pilotes = driversTodo == null ? S('unknown', _cfgT('st_reading'))
+                : driversTodo ? S('warn', _cfgT('st_todo').replace('{n}', driversTodo)) : S('ok', _cfgT('st_inplace'));
+    const p = n.cores_pool || {};
+    out.coeurs = p.physical != null ? S(p.oversub ? 'warn' : 'ok', _cfgT('st_cores').replace('{d}', p.physical_dedicated || 0).replace('{f}', p.physical_free || 0))
+                                    : S('unknown', '—');
+    out.capacites = caps.length ? S('ok', caps.join(' · ')) : S('warn', _cfgT('st_no_caps'));
+    if (!j) {
+        ['reseau', 'images', 'noeud'].forEach(k => { out[k] = S('unknown', _cfgT('st_reading')); });
+        out.io2110 = caps.includes('io2110') ? S('unknown', _cfgT('st_reading')) : S('na', _cfgT('st_na'));
+        return out;
+    }
+    const cn = j.container_network || {}, pf = j.preflight || {};
+    const reach = cn.controller_reach ? _reachSummary(cn.controller_reach).level : null;
+    out.reseau = !cn.configured ? S('warn', _cfgT('st_to_set'))
+               : S(reach && reach !== 'ok' && reach !== 'route' ? 'warn' : 'ok', cn.name || _cfgT('st_inplace'));
+    const im = _imgMap(j), miss = im.filter(x => !x.ok).length;
+    out.images = !pf.docker_ok ? S('bad', _cfgT('st_no_docker'))
+               : miss ? S('warn', _cfgT('st_img_missing').replace('{n}', miss)) : S('ok', _cfgT('st_img_ok').replace('{n}', im.length));
+    out.io2110 = !caps.includes('io2110') ? S('na', _cfgT('st_na'))
+               : !j.io2110 ? S('unknown', '—') : _io2110Ok(j) ? S('ok', j.io2110.mtl_iface || _cfgT('st_inplace')) : S('warn', _cfgT('st_to_set'));
+    out.noeud = !j.has_agent ? S('bad', _cfgT('st_no_agent'))
+              : (bundled && n.agent_version && n.agent_version !== bundled) ? S('warn', _cfgT('st_agent_old'))
+              : S('ok', n.agent_version || _cfgT('st_inplace'));
+    return out;
+}
+// La section affichée : celle choisie, sinon la première qui a quelque chose à faire, sinon Réseau.
+function _cfgPick(states, chosen) {
+    if (chosen && CFG_SECS.includes(chosen)) return chosen;
+    return CFG_SECS.find(k => states[k] && (states[k].level === 'warn' || states[k].level === 'bad')) || 'reseau';
+}
+function _cfgApplyStrip(id) {
+    const nav = document.getElementById('cfgstrip_' + id);
+    if (!nav) return;
+    const n = (window._nodesCache || []).find(x => x.id === id) || {};
+    const st = _cfgStates(n, _cfgReady[id], window.NodeSheet ? NodeSheet.driversTodo : null, window._agentBundled || '');
+    const sel = _cfgPick(st, _cfgSec[id]);
+    nav.innerHTML = CFG_SECS.map(k => `<button type="button" class="cfg-tile is-${st[k].level}${k === sel ? ' active' : ''}" aria-pressed="${k === sel}"
+        onclick="cfgSection(${id},'${k}')"><span class="cfg-tile-t"><span class="cfg-dot" aria-hidden="true"></span>${escapeHtml(_cfgT('sec_' + k))}</span>
+        <span class="cfg-tile-v">${escapeHtml(st[k].text)}</span></button>`).join('');
+    document.querySelectorAll('#cfg_' + id + ' .cfg-sec').forEach(x => x.classList.toggle('ns-off', x.dataset.cfgsec !== sel));
+}
+function cfgSection(id, key) {
+    _cfgSec[id] = key;
+    _cfgApplyStrip(id);
+    if (_noeudOnglet === 'config' && id === _noeudOuvert) _setMajHash('noeuds', _noeudsAdresse(id));
+}
+// Remplit les sections avec le /readiness lu (mêmes fonctions qu'avant, rangées par sujet).
+function _cfgFill(id, j) {
+    _cfgReady[id] = j;
+    const put = (k, html) => { const el = document.getElementById('ndsec_' + id + '_' + k + '_body'); if (el) el.innerHTML = html; };
+    put('reseau', _secChecklist(id, j, 'reseau') + _secNetwork(id, j));
+    put('images', _secChecklist(id, j, 'docker') + _secDocker(id, j) + _secImages(id, j));
+    put('io2110', j.io2110 ? _secChecklist(id, j, 'io2110') + _secIo2110Card(id, j) + _secHostPrep(id, j) + (j.io2110.iface_set ? _secQueues(id, j) : '')
+                          : '<p class="meta">' + escapeHtml(_cfgT('io2110_na')) + '</p>');
+    put('noeud', j.has_agent ? '' : _secAgentMissing(id, j));
+    _cfgApplyStrip(id);
+}
+// L'état de chaque pilote, déjà lu par la page du nœud (onglet Pilotes hôte), en face de sa ligne.
+function _cfgDrvStates(id) {
+    const st = (window.NodeSheet && NodeSheet.driverStates) || {};
+    Object.keys(st).forEach(kind => {
+        const el = document.getElementById('drvst_' + id + '_' + kind);
+        if (el) { el.textContent = '· ' + st[kind].txt; el.style.color = st[kind].col; }
+    });
+}
+window.onNodeDrivers = function (id) { _cfgApplyStrip(id); _cfgDrvStates(id); };
+function noeudsChoisir(sous) {
+    const {id, onglet, section} = _noeudsLire(sous);
+    if (id && section && section !== _cfgSec[id]) { _cfgSec[id] = section; _cfgApplyStrip(id); }
+    if (onglet) {
+        _noeudOnglet = onglet;
+        // noeudsOuvrir a déjà lu l'onglet : c'est la page ouverte qu'il faut comparer, pas la variable.
+        if (window.NodeSheet && id === _noeudOuvert && NodeSheet.tab !== onglet) NodeSheet.showTab(onglet);
+    }
+    if (!id || id === _noeudCourant) return;     // déjà pris par noeudsOuvrir (même changement d'adresse)
+    _noeudCourant = id;
+    rafraichirNodes();
 }
 
 // ─── Flux d'enrôlement centré « jeton » (maître/détail, restaurable au reload) ────────────────
@@ -7245,6 +7519,25 @@ function _getEnrollSel() {
     return m ? { nodeId: parseInt(m[1], 10), mode: m[2] } : null;
 }
 
+// Fin d'un enrôlement : le jeton disparaît de la liste et le nœud rejoint l'onglet Nœuds. Sans ce
+// relevé, rien ne le disait sur cette page — on y laisse un lien vers la page du nouveau nœud.
+let _enrollSeen = new Set();   // jetons en attente au dernier rendu
+const _enrollDone = [];        // enrôlés depuis l'ouverture de la page : {id, name}
+async function _enrollWatch() {
+    if (!_enrollSeen.size) return;
+    try {
+        const d = await (await fetch('/api/nodes?light=1')).json();
+        const fini = (d.nodes || []).filter(n => _enrollSeen.has(n.id) && !n.pending_enroll);
+        if (!fini.length) return;
+        fini.forEach(n => _enrollDone.push({id: n.id, name: n.name}));
+        rafraichirNodes();
+    } catch (e) {}
+}
+function _enrollDoneHtml() {
+    return _enrollDone.map(n => '<div class="alert alert-info" role="status">✓ '
+        + escapeHtml(T('settings.nodes_page.enrolled').replace('{name}', n.name || ('#' + n.id)))
+        + ' <a href="#noeuds/' + n.id + '">' + escapeHtml(T('settings.nodes_page.open_page')) + '</a></div>').join('');
+}
 function toggleEnrollCreate(force) {
     const box = document.getElementById('enroll-create');
     if (!box) return;
@@ -7256,7 +7549,7 @@ function _ctxFromNode(n) {
     let prof = {}; try { prof = JSON.parse(n.enroll_profile || '{}'); } catch (e) {}
     return { nodeId: n.id, token: n.enroll_token || '', controllerUrl: window.location.origin,
              name: n.name || ('#' + n.id),
-             ilo_host: n.ilo_host || '', ilo_user: n.ilo_user || 'Administrator',
+             ilo_host: n.ilo_host || '', ilo_user: n.ilo_user || 'Administrator', bmc_vendor: n.bmc_vendor || 'hpe',
              mgmt: { mgmt_ip: prof.mgmt_ip || '', mgmt_netmask: prof.mgmt_netmask || '',
                      mgmt_gateway: prof.mgmt_gateway || '', mgmt_dns: prof.mgmt_dns || '',
                      mgmt_mac: prof.mgmt_mac || '' },
@@ -7267,18 +7560,20 @@ async function renderEnrollList(nodes) {
     const box = document.getElementById('enroll-list');
     if (!box) return;
     const pend = (nodes || []).filter(n => n.pending_enroll);
+    _enrollSeen = new Set(pend.map(n => n.id));
+    const done = _enrollDoneHtml();
     let armedId = null;
     try { armedId = (await (await fetch('/api/pxe/state')).json()).armed_node_id || null; } catch (e) {}
     if (!pend.length) {
-        box.innerHTML = '<div class="meta">' + T('settings.js.no_pending_token') + '</div>';
+        box.innerHTML = done + '<div class="meta">' + T('settings.js.no_pending_token') + '</div>';
         return;
     }
-    box.innerHTML = pend.map(n => {
+    box.innerHTML = done + pend.map(n => {
         const c = _ctxFromNode(n);
         const sel = (window._enrollOpen === n.id);
         const caps = (c.caps || []).map(x => `<span class="badge">${escapeHtml(x)}</span>`).join(' ') || '<span class="meta">' + setT('settings.st.capabilities2') + '</span>';
         const net = c.mgmt.mgmt_ip ? ('IP ' + escapeHtml(c.mgmt.mgmt_ip)) : 'DHCP';
-        const bIlo = c.ilo_host ? '<span class="badge ready">iLO ✓</span>' : '';
+        const bIlo = c.ilo_host ? '<span class="badge ready">BMC ✓</span>' : '';
         const bUefi = (armedId === n.id) ? '<span class="badge ready">' + setT('settings.st.uefi_armed') + '</span>' : '';
         return `<div style="background:var(--bg-card); border:1px solid ${sel ? 'var(--accent,#39f)' : 'var(--border)'}; border-radius:8px; padding:var(--space-3); margin-bottom:var(--space-2)">
           <div style="display:flex; justify-content:space-between; align-items:baseline; gap:var(--space-3); flex-wrap:wrap">
@@ -7454,7 +7749,7 @@ sudo cp bobi-${c.name}.iso /dev/sdX   (⚠ efface le disque cible)`;
     const switcher =
         `<div class="subtabs" style="margin-bottom:var(--space-3)">`
         + `<button class="subtab" id="imode-btn-usb"  onclick="switchInstallMode('usb')">${setT('settings.st.usb_stick')}</button>`
-        + `<button class="subtab" id="imode-btn-ilo"  onclick="switchInstallMode('ilo')">iLO (HPe)</button>`
+        + `<button class="subtab" id="imode-btn-ilo"  onclick="switchInstallMode('ilo')">${setT('settings.nodes_page.bmc_mode')}</button>`
         + `<button class="subtab" id="imode-btn-uefi" onclick="switchInstallMode('uefi')">UEFI HTTP Boot</button>`
         + `</div>`;
     // ── Panneau USB ──
@@ -7479,6 +7774,9 @@ sudo cp bobi-${c.name}.iso /dev/sdX   (⚠ efface le disque cible)`;
         + `<button class="btn" onclick="isoBuild()">${setT('settings.st.prepare_the_iso_url')}</button>`
         + `<span id="np_iso_status" class="meta"></span></div>`
         + `<div style="display:grid; grid-template-columns:auto 1fr; gap:6px 8px; align-items:center; max-width:480px; margin:var(--space-2) 0">`
+        + `<label class="meta" for="np_bmc_vendor">${setT('settings.node_sheet.bmc_vendor')}</label><select id="np_bmc_vendor">`
+        + `<option value="hpe"${c.bmc_vendor === 'dell' ? '' : ' selected'}>${setT('settings.node_sheet.bmc_vendor_hpe')}</option>`
+        + `<option value="dell"${c.bmc_vendor === 'dell' ? ' selected' : ''}>${setT('settings.node_sheet.bmc_vendor_dell')}</option></select>`
         + `<label class="meta">${T('settings.js.ilo_host')}</label><input id="np_ilo_host" value="${escapeHtml(c.ilo_host)}" placeholder="ex : x.x.x.x ou ilo-node1">`
         + `<label class="meta">${setT('settings.js2.utilisateur')}</label><input id="np_ilo_user" value="${escapeHtml(c.ilo_user)}" placeholder="Administrator">`
         + `<label class="meta">${T('settings.js.ilo_pass')}</label><input id="np_ilo_pass" type="password" placeholder="${c.ilo_host ? T('settings.js.ilo_pass_ph_saved') : '••••••••'}"></div>`
@@ -7760,7 +8058,8 @@ async function isoPollStatus() {
 function iloBody() {
     return { ilo_host: (document.getElementById('np_ilo_host')||{}).value || '',
              ilo_user: (document.getElementById('np_ilo_user')||{}).value || '',
-             ilo_password: (document.getElementById('np_ilo_pass')||{}).value || '' };
+             ilo_password: (document.getElementById('np_ilo_pass')||{}).value || '',
+             bmc_vendor: (document.getElementById('np_bmc_vendor')||{}).value || 'hpe' };
 }
 // Ouvre la console iLO (Integrated Remote Console, /irc.html) dans une FENÊTRE DÉTACHÉE
 // déplaçable/redimensionnable/fermable. L'intégration dans la page (iframe) est IMPOSSIBLE : l'iLO
@@ -7772,7 +8071,8 @@ function iloConsole() {
     let host = (iloBody().ilo_host || (window._usbCtx||{}).ilo_host || '').trim();
     host = host.replace(/^https?:\/\//, '').replace(/\/.*$/, '');   // garde juste l'hôte
     if (!host) { if (st) { st.style.color='var(--status-stopped-fg)'; st.textContent=T('settings.js.need_ilo_host'); } return; }
-    const w = window.open('https://' + host + '/irc.html', 'mxl_ilo_console_' + host,
+    // iLO : sa console HTML5 ; iDRAC : son accueil, d'où s'ouvre la console.
+    const w = window.open('https://' + host + (iloBody().bmc_vendor === 'dell' ? '/' : '/irc.html'), 'mxl_ilo_console_' + host,
                           'width=1100,height=760,resizable=yes,scrollbars=yes');
     if (!w && st) { st.style.color='var(--status-warning-fg)'; st.textContent=T('settings.js.popup_blocked'); }
 }
@@ -7965,9 +8265,13 @@ async function chargerReadiness(id, mode) {
         const j = await r.json();
         if (!r.ok) { box.innerHTML = '<span class="meta" style="color:var(--status-stopped-fg)">✕ '+escapeHtml(j.error||T('settings.js.st_fail'))+'</span>'; return; }
         // Choix automatique du mode au 1er affichage : assistant si le nœud est à finaliser.
-        if (!(id in _cfgMode)) _cfgMode[id] = _nodeNeedsCfg(j) ? 'wizard' : 'full';
+        // A section asked for (address, link « Régler ») shows the sections; the wizard stays one link away.
+        if (!(id in _cfgMode)) _cfgMode[id] = (_nodeNeedsCfg(j) && !_cfgSec[id]) ? 'wizard' : 'full';
+        const page = document.getElementById('cfg_' + id);
+        if (page) page.classList.toggle('cfg-wiz', _cfgMode[id] === 'wizard');   // l'assistant prend toute la place
         if (_cfgMode[id] === 'wizard') { NodeWizard.render(id, j, box); return; }
-        box.innerHTML = _cfgHeader(id, 'full') + _renderReadiness(id, j);
+        if (page) { box.innerHTML = _cfgHeader(id, 'full'); _cfgFill(id, j); }
+        else box.innerHTML = _cfgHeader(id, 'full') + _renderReadiness(id, j);
         // Auto-vérif des queues NIC (E810) si la carte est posée → l'état + le bouton « Optimiser »
         // s'affichent sans clic manuel.
         if (j.io2110 && j.io2110.iface_set) nicQueuesCheck(id);
@@ -8033,11 +8337,13 @@ function _imgMap(j) {
     return Object.keys(im).map(k => ({ k, ok: im[k] }));
 }
 // ─── Sections de configuration nœud (source UNIQUE : réutilisées par la vue complète ET l'assistant) ───
-function _secChecklist(id, j) {
-    const cn = j.container_network || {}, io = j.io2110 || null, pf = j.preflight || {};
+function _secChecklist(id, j, part) {
+    // `part` (reseau | io2110 | docker) : seulement les lignes de cette section de la configuration.
+    const want = (p) => !part || part === p;
+    const cn = want('reseau') ? (j.container_network || {}) : {}, io = want('io2110') ? (j.io2110 || null) : null, pf = j.preflight || {};
     const imgMap = _imgMap(j), imgMissing = imgMap.some(x => !x.ok);
     let rows = '';
-    rows += _ckRow(setT('settings.st.container_network_macvlan'), !!cn.configured, cn.configured ? cn.name : setT('settings.chk.pick_parent_nic'));
+    if (want('reseau')) rows += _ckRow(setT('settings.st.container_network_macvlan'), !!cn.configured, cn.configured ? cn.name : setT('settings.chk.pick_parent_nic'));
     // Joignabilité orchestrateur ↔ conteneurs : IP directe (L2) OU route (L3). null = subnet non défini.
     if (cn.controller_reach) {
         const rs = _reachSummary(cn.controller_reach);
@@ -8067,12 +8373,15 @@ function _secChecklist(id, j) {
                            sr.mmio_error ? (sr.hint || setT('settings.chk.bios_mmio'))
                                          : ((sr.nics || []).map(n => n.iface + ' ' + n.numvfs + '/' + n.totalvfs + ' VF').join(' · ')));
     }
-    rows += _ckRow('Docker', !!pf.docker_ok, '');
-    rows += _ckRow('/dev/shm', pf.shm === 'ok' ? true : (pf.shm === 'warn' ? 'warn' : false), '');
-    rows += _ckRow(setT('settings.chk.internet_access'), !!pf.internet, '');
-    if (imgMap.length)
-        rows += _ckRow(setT('settings.js2.runtime_images'), !imgMissing,
-                       imgMap.map(x => x.k + (x.ok ? ' ✓' : ' ✗')).join(' · ') + (imgMissing ? ' (onglet Build)' : ''));
+    if (want('docker')) {
+        rows += _ckRow('Docker', !!pf.docker_ok, '');
+        rows += _ckRow('/dev/shm', pf.shm === 'ok' ? true : (pf.shm === 'warn' ? 'warn' : false), '');
+        rows += _ckRow(setT('settings.chk.internet_access'), !!pf.internet, '');
+        if (imgMap.length)
+            rows += _ckRow(setT('settings.js2.runtime_images'), !imgMissing,
+                           imgMap.map(x => x.k + (x.ok ? ' ✓' : ' ✗')).join(' · ') + (imgMissing ? ' (onglet Build)' : ''));
+    }
+    if (part) return rows ? `<div style="margin-bottom:var(--space-2)">${rows}</div>` : '';
     return `<div style="font-weight:600;margin-bottom:4px">Configuration requise</div>
         <div style="margin-bottom:var(--space-2)">${rows}</div>`;
 }
@@ -8687,7 +8996,7 @@ function _hdBoxHtml(n, kind) {
 
 function _hdLigneGpu(n) {
     if (!_hdVisible(n, 'nvidia')) return '';
-    return `<div class="meta" style="margin-top:4px">GPU
+    return `<div class="meta" style="margin-top:4px">GPU <span class="cfg-drv-st" id="drvst_${n.id}_nvidia"></span>
                 <code>${n.gpu_capable ? ('NVIDIA ×' + (n.gpu_count || 1)) : '—'}</code>${
                   n.gpu_capable && !n.compute_gpu_image ? ` <span class="badge stopped">${T('settings.js.gpu_image_todo')}</span>` : ''}${
                   n.compute_gpu_image ? ` · <code>${escapeHtml(n.compute_gpu_image)}</code>` : ''}
@@ -8700,7 +9009,7 @@ function _hdLigneGpu(n) {
 
 function _hdLigneDecklink(n) {
     if (!_hdVisible(n, 'blackmagic')) return '';
-    return `<div class="meta" style="margin-top:4px">${T('settings.js.node_decklink')}
+    return `<div class="meta" style="margin-top:4px">${T('settings.js.node_decklink')} <span class="cfg-drv-st" id="drvst_${n.id}_blackmagic"></span>
                 <button type="button" class="btn" style="min-height:44px" onclick="hostDrvToggle(${n.id},'blackmagic')">${T('settings.hostdrv.blackmagic.open')}</button></div>
               ${_hdBoxHtml(n, 'blackmagic')}`;
 }
@@ -8709,7 +9018,7 @@ function _hdLigneDecklink(n) {
 // tourne sur un nœud « compute »). Le panneau dit lui-même s'il n'y a rien à faire.
 function _hdLigneRt(n) {
     if (!n.agent_version) return '';                 // pas d'agent joignable : rien à piloter
-    return `<div class="meta" style="margin-top:4px">${T('settings.js.node_rt_kernel')}
+    return `<div class="meta" style="margin-top:4px">${T('settings.js.node_rt_kernel')} <span class="cfg-drv-st" id="drvst_${n.id}_rt_kernel"></span>
                 <button type="button" class="btn" style="min-height:44px" onclick="hostDrvToggle(${n.id},'rt_kernel')">${T('settings.hostdrv.rt_kernel.open')}</button></div>
               ${_hdBoxHtml(n, 'rt_kernel')}`;
 }
@@ -8718,7 +9027,7 @@ function _hdLigneRt(n) {
 // like the kernel — the panel itself says when no controller is concerned.
 function _hdLigneIrq(n) {
     if (!n.agent_version) return '';
-    return `<div class="meta" style="margin-top:4px">${T('settings.js.node_irq_managed')}
+    return `<div class="meta" style="margin-top:4px">${T('settings.js.node_irq_managed')} <span class="cfg-drv-st" id="drvst_${n.id}_irq_managed"></span>
                 <button type="button" class="btn" style="min-height:44px" onclick="hostDrvToggle(${n.id},'irq_managed')">${T('settings.hostdrv.irq_managed.open')}</button></div>
               ${_hdBoxHtml(n, 'irq_managed')}`;
 }
@@ -9224,12 +9533,13 @@ async function creerReseauContainers(id) {
         } else { msg.style.color='var(--status-stopped-fg)'; msg.textContent='✕ '+(j.error||T('settings.js.st_fail')); }
     } catch (e) { msg.style.color='var(--status-stopped-fg)'; msg.textContent='✕ '+e; }
 }
-async function sauverNode(id) {
-    const msg = document.getElementById('nde_'+id+'_msg');
+async function sauverNode(id, msgId) {
+    const msg = document.getElementById(msgId || ('nde_'+id+'_msg'));
     const g = (k) => (document.getElementById('nde_'+id+'_'+k)||{}).value || '';
     const body = {
         docker_network: g('docker_network').trim(),
         image:          g('image').trim(),
+        image_pinned:   (document.getElementById('nde_'+id+'_image_pinned')||{}).checked ? 1 : 0,
         compute_image:  g('compute_image').trim(),
         compute_gpu_image: g('compute_gpu_image').trim(),
         compute_cpuset: g('compute_cpuset').trim(),
@@ -12478,11 +12788,167 @@ function _ptpStatusApplyEngineLabels(isEngine) {
     lbl('ptp_status_ptp4l', isEngine ? T('settings.js.net.ptp_engine_label') : 'ptp4l');
     lbl('ptp_status_phc2sys', isEngine ? T('settings.js.net.ptp_engine_discipline') : 'phc2sys');
 }
+// ─── BMCA panel: which master the node follows, through which leg, and WHY ───────────────────
+// Data: status.bmca (app/ptp.py:_bmca_view), relayed from the engine. The "why" is the criterion
+// the ENGINE's own comparison reports (decided_by) between the elected master and the runner-up:
+// this page only reads the two candidates' values, it never re-runs the election.
+const _BMCA_GM_CRITS = ['priority1', 'clock_class', 'clock_accuracy', 'variance', 'priority2', 'gm_identity'];
+const _BMCA_PATH_CRITS = ['steps_removed', 'sender', 'receiver'];
+let _ptpBmcaWhyOpen = false;      // keeps the disclosure open across the 2 s refreshes
+function _bmcaFmt(key, params) {
+    return T(key).replace(/\{(\w+)\}/g, (m, k) => (params && params[k] != null) ? params[k] : m);
+}
+function _bmcaPortLabel(b, idx) {
+    const p = (b.ports || []).find(x => x.port === idx);
+    if (p && p.leg) return T('settings.js.net.bmca_leg_' + p.leg) + (p.iface ? ` (${p.iface})` : '');
+    if (p && p.iface) return p.iface;
+    return 'port ' + idx;
+}
+function _bmcaAgo(s) {
+    if (s == null || s < 0) return '—';
+    if (s < 90) return Math.round(s) + '\u00a0s';
+    if (s < 5400) return Math.round(s / 60) + '\u00a0min';
+    if (s < 172800) return Math.round(s / 3600) + '\u00a0h';
+    return Math.round(s / 86400) + '\u00a0j';
+}
+// The value a candidate holds for one criterion, as shown in the "why" sentence.
+function _bmcaCritValue(b, c, crit) {
+    switch (crit) {
+        case 'priority1': return c.priority1;
+        case 'clock_class': return c.clock_class;
+        case 'clock_accuracy': return '0x' + Number(c.clock_accuracy).toString(16).toUpperCase();
+        case 'variance': return '0x' + Number(c.variance).toString(16).toUpperCase();
+        case 'priority2': return c.priority2;
+        case 'gm_identity': return c.gm_identity;
+        case 'steps_removed': return c.steps_removed;
+        case 'sender': return (c.src || '').split(':').pop();
+        case 'receiver': return _bmcaPortLabel(b, c.port);
+    }
+    return '—';
+}
+function _ptpRenderBmca(view) {
+    const el = document.getElementById('ptp_bmca_panel');
+    if (!el) return;
+    const b = view && view.bmca;
+    if (!b) { el.style.display = 'none'; el.innerHTML = ''; return; }
+    const keep = el.querySelector('details');
+    if (keep) _ptpBmcaWhyOpen = keep.open;
+    const K = k => T('settings.js.net.' + k);
+    const field = (label, html, flex) => `<div class="field" style="flex:${flex || 1}"><label>${escapeHtml(label)}</label><div class="meta">${html}</div></div>`;
+    const mono = t => `<span style="font-family:var(--font-mono); font-size:0.9em">${escapeHtml(t)}</span>`;
+    const active = b.mode === 'active';
+    const modeChip = `<span class="badge ${active ? 'running' : 'ready'}">${escapeHtml(K(active ? 'bmca_mode_active' : 'bmca_mode_shadow'))}</span>`;
+    const elected = (b.candidates || []).find(c => c.elected) || null;
+    const second = (b.candidates || []).find(c => c.runner_up) || null;
+    const nominal = b.slave_port === 0;
+    let portHtml = K('bmca_none'), parentHtml = '—', qualHtml = '—';
+    if (b.slave_port != null) {
+        const lbl = escapeHtml(_bmcaPortLabel(b, b.slave_port));
+        portHtml = (active && !nominal) ? `<span style="color:var(--status-warning-fg)">${lbl}</span>` : lbl;
+        const par = String(b.parent || '');
+        const cut = par.lastIndexOf(':');
+        parentHtml = mono(cut > 0 ? `${par.slice(0, cut).replace(/-/g, ':')} · ${par.slice(cut + 1)}` : par);
+        qualHtml = escapeHtml(_bmcaFmt('settings.js.net.bmca_quality_val', {cls: b.clock_class, steps: b.steps_removed}));
+    }
+    const qualified = (b.qualified || []).map((q, i) => {
+        const t = `${escapeHtml(_bmcaPortLabel(b, i).split(' (')[0])} ${q[0]}`;
+        return q[0] ? t : `<span style="color:var(--status-stopped-fg)">${t}</span>`;
+    }).join(' · ') || '—';
+    const changes = b.writer_changes != null ? b.writer_changes : b.changes;
+    const changesHtml = escapeHtml(_bmcaFmt('settings.js.net.bmca_changes_val', {n: changes || 0, ago: _bmcaAgo(b.since_change_s)}));
+    let banner = '';
+    if (b.slave_port == null && active)
+        banner = `<div class="meta" style="margin-top:var(--space-2); padding:6px 10px; border-radius:4px; background:var(--status-stopped-bg); color:var(--status-stopped-fg)">${escapeHtml(K('bmca_no_master'))}</div>`;
+    else if (active && !nominal)
+        banner = `<div class="meta" style="margin-top:var(--space-2); padding:6px 10px; border-radius:4px; background:var(--status-warning-bg); color:var(--status-warning-fg)">${escapeHtml(_bmcaFmt('settings.js.net.bmca_not_nominal', {port: _bmcaPortLabel(b, b.slave_port)}))}</div>`;
+    else if (!active && b.slave_port != null && b.agrees === false)
+        banner = `<div class="meta" style="margin-top:var(--space-2); padding:6px 10px; border-radius:4px; background:var(--status-warning-bg); color:var(--status-warning-fg)">${escapeHtml(K('bmca_disagree'))}</div>`;
+
+    // ── Why this master ──
+    let why = '';
+    if (b.slave_port != null) {
+        const who = String((elected && elected.src) || b.parent || '').replace(/-/g, ':').replace(/:(\d+)$/, ' · $1');
+        let txt = `<p style="margin:0 0 var(--space-2); max-width:90ch"><strong>${escapeHtml(_bmcaFmt('settings.js.net.bmca_why_elected', {who, port: _bmcaPortLabel(b, b.slave_port)}))}</strong> `;
+        let ladder = '';
+        const crit = b.decided_by;
+        if (!crit || !elected || !second) {
+            txt += escapeHtml(K('bmca_why_single'));
+        } else {
+            const sameGm = _BMCA_PATH_CRITS.includes(crit);
+            txt += escapeHtml(K(sameGm ? 'bmca_why_same_gm' : 'bmca_why_other_gm')) + ' '
+                 + escapeHtml(_bmcaFmt('settings.js.net.bmca_why_rule', {crit: K('bmca_crit_' + crit),
+                       a: _bmcaCritValue(b, elected, crit), b: _bmcaCritValue(b, second, crit)}));
+            const order = sameGm ? _BMCA_PATH_CRITS : _BMCA_GM_CRITS;
+            const at = order.indexOf(crit);
+            const step = (name, state) => {
+                const st = {equal: 'background:var(--bg-input); color:var(--text-muted)',
+                            decisive: 'background:var(--status-running-bg); color:var(--status-running-fg); font-weight:600',
+                            off: 'background:var(--bg-input); color:var(--text-muted); opacity:.7'}[state];
+                return `<span style="padding:3px 9px; border-radius:3px; font-size:0.8em; ${st}">${escapeHtml(name)}</span>`;
+            };
+            const chips = [];
+            if (sameGm) chips.push(step(K('bmca_col_gm') + ' · ' + K('bmca_step_equal'), 'equal'));
+            order.forEach((c, i) => {
+                const name = K('bmca_crit_' + c);
+                if (i < at) chips.push(step(`${name} · ${K('bmca_step_equal')}`, 'equal'));
+                else if (i === at) chips.push(step(`${name} · ${_bmcaCritValue(b, elected, c)} / ${_bmcaCritValue(b, second, c)} · ${K('bmca_step_decisive')}`, 'decisive'));
+                else chips.push(step(`${name} · ${K('bmca_step_unreached')}`, 'off'));
+            });
+            ladder = `<div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:var(--space-2)">${chips.join('')}</div>`;
+        }
+        txt += '</p>';
+        const colOf = {priority1: 'p1', clock_class: 'cls', clock_accuracy: 'acc', variance: 'var', priority2: 'p2',
+                       gm_identity: 'gm', steps_removed: 'steps', sender: 'src', receiver: 'leg'}[crit] || '';
+        const cols = ['leg', 'src', 'gm', 'p1', 'cls', 'acc', 'var', 'p2', 'steps', 'ann', 'rank'];
+        const hl = c => c === colOf ? 'background:var(--status-running-bg); color:var(--status-running-fg);' : '';
+        const th = cols.map(c => `<th style="padding:4px 8px; font-weight:600; font-size:0.72em; text-transform:uppercase; letter-spacing:.04em; ${hl(c)}">${escapeHtml(K('bmca_col_' + c))}</th>`).join('');
+        const hex = v => '0x' + Number(v).toString(16).toUpperCase();
+        const rows = (b.candidates || []).map(c => {
+            const rate = c.log_interval != null ? Math.pow(2, -c.log_interval) : null;
+            const ann = c.qualified ? _bmcaFmt('settings.js.net.bmca_ann_qualified', {rate: rate != null ? (rate >= 1 ? rate : rate.toFixed(2)) : '?'})
+                                    : K('bmca_ann_pending');
+            const rank = c.elected ? `<span class="badge running">${escapeHtml(K('bmca_rank_elected'))}</span>`
+                       : escapeHtml(K(c.runner_up ? 'bmca_rank_second' : 'bmca_rank_out'));
+            const src = String(c.src || '');
+            const cell = (col, html, isMono) => `<td style="padding:5px 8px; ${isMono ? 'font-family:var(--font-mono); font-size:0.85em;' : ''} ${col === colOf ? 'background:var(--bg-input);' : ''}">${html}</td>`;
+            return `<tr style="border-bottom:1px solid var(--border-soft); ${c.qualified ? '' : 'color:var(--text-muted)'}">`
+                + cell('leg', escapeHtml(_bmcaPortLabel(b, c.port)))
+                + cell('src', escapeHtml(src.replace(/-/g, ':').replace(/:(\d+)$/, ' · $1')), true)
+                + cell('gm', escapeHtml(c.gm_identity || '—'), true)
+                + cell('p1', c.priority1, true) + cell('cls', c.clock_class, true)
+                + cell('acc', hex(c.clock_accuracy), true) + cell('var', hex(c.variance), true)
+                + cell('p2', c.priority2, true) + cell('steps', c.steps_removed, true)
+                + cell('ann', escapeHtml(ann)) + cell('rank', rank) + '</tr>';
+        }).join('');
+        const trunc = b.truncated ? `<div class="meta" style="margin-top:4px">${escapeHtml(K('bmca_truncated'))}</div>` : '';
+        why = `<details style="margin-top:var(--space-2)"${_ptpBmcaWhyOpen ? ' open' : ''}>
+            <summary style="cursor:pointer; color:var(--accent); font-size:0.9em">${escapeHtml(K('bmca_election'))}</summary>
+            <div style="margin-top:var(--space-2)">${txt}${ladder}
+                <div style="overflow-x:auto"><table style="width:100%; border-collapse:collapse; font-size:0.9em">
+                    <thead><tr style="text-align:left; color:var(--text-muted); border-bottom:1px solid var(--border)">${th}</tr></thead>
+                    <tbody>${rows}</tbody></table></div>${trunc}
+                <div class="meta" style="margin-top:var(--space-2); max-width:100ch">${escapeHtml(K('bmca_why_order'))}</div>
+            </div></details>`;
+    }
+    el.innerHTML = `<div class="row">
+            ${field(K('bmca_label'), modeChip)}
+            ${field(K('bmca_port'), portHtml, 1.3)}
+            ${field(K('bmca_parent'), parentHtml, 2)}
+            ${field(K('bmca_quality'), qualHtml, 1.2)}
+            ${field(K('bmca_qualified'), qualified, 1.3)}
+            ${field(K('bmca_changes'), changesHtml, 1.3)}
+        </div>${banner}${why}`;
+    el.style.display = '';
+}
+// `cached`: the 2 s refresh reads the PTP sampler's last reading (server side, ?cached=1) instead
+// of querying the node each time; opening the tab and applying still ask live.
+let _ptpLastSampleT = null;
 async function rafraichirPtp() {
+    const cached = arguments[1] === true;   // called as (sig, cached); the header stays as other code finds it
     const offEl = document.getElementById('ptp_status_offset');
     if (!offEl || _ptpGraphNode == null) return;   // pas de nœud choisi → rien à tracer
     try {
-        const r = await fetch('/api/ptp/status?node_id=' + _ptpGraphNode);
+        const r = await fetch('/api/ptp/status?node_id=' + _ptpGraphNode + (cached ? '&cached=1' : ''));
         if (!r.ok) throw new Error('HTTP ' + r.status);
         const s = await r.json();
         // view = bloc du réseau sélectionné (sinon agrégat primaire du nœud)
@@ -12534,6 +13000,7 @@ async function rafraichirPtp() {
             setTxt('ptp_status_locked', view.locked ? '✓ LOCKED' : T('settings.js.not_locked'), view.locked ? 'var(--status-running-fg)' : 'var(--status-warning-fg)');
         }
         setTxt('ptp_status_gm', view.grandmaster_id || '—');
+        _ptpRenderBmca(view);
         const ntpEl = document.getElementById('ptp_status_ntp_conflict');
         if (ntpEl) {
             const conf = s.competing_timesync || [];
@@ -12542,7 +13009,11 @@ async function rafraichirPtp() {
         }
         _ptpRenderStats24h(_ptpSelNet != null ? _ptpLastNetStats : s.stats_24h);
         if (!_ptpHistoryLoaded) await _ptpLoadHistory();
-        _ptpPush(view.offset_ns ?? null, view.mean_path_delay_ns ?? null, engSynced);
+        // A cached reading (`sample_t`) comes back until the sampler takes the next one: one point.
+        if (s.sample_t == null || s.sample_t !== _ptpLastSampleT) {
+            _ptpLastSampleT = s.sample_t;
+            _ptpPush(view.offset_ns ?? null, view.mean_path_delay_ns ?? null, engSynced);
+        }
         _ptpRedraw();
     } catch (e) { /* non bloquant */ }
 }
@@ -12722,32 +13193,6 @@ async function deployerWebrtc() {
     }
 }
 
-async function chargerFabric() {
-    try {
-        const s = await (await fetch('/api/settings')).json();
-        const v = String(s.fabric_auto ?? '').toLowerCase();
-        const cb = document.getElementById('s_fabric_auto');
-        const bg = document.getElementById('s_fabric_budget_ms');
-        if (cb) cb.checked = ['1','true','yes','on'].includes(v);
-        if (bg) bg.value = s.fabric_budget_ms ?? 20;
-    } catch(e) {}
-}
-async function enregistrerFabric() {
-    const msg = document.getElementById('fabric_msg');
-    msg.textContent = '…'; msg.style.color = 'var(--text-muted)';
-    const payload = {
-        fabric_auto: document.getElementById('s_fabric_auto').checked ? 'on' : 'off',
-        fabric_budget_ms: parseInt(document.getElementById('s_fabric_budget_ms').value) || 20,
-    };
-    try {
-        const r = await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
-        const j = await r.json();
-        const ok = j.status === 'ok';
-        msg.textContent = ok ? T('settings.js.saved_30s') : '✕ erreur';
-        msg.style.color = ok ? 'var(--status-running-fg)' : 'var(--status-stopped-fg)';
-    } catch(e) { msg.textContent = '✕ ' + e.message; msg.style.color = 'var(--status-stopped-fg)'; }
-}
-document.addEventListener('DOMContentLoaded', () => { chargerFabric(); });
 
 async function chargerAutoRecovery() {
     try {
@@ -13274,10 +13719,14 @@ setInterval(async () => {
         if (document.getElementById('set-tab-reseau')?.style.display !== 'none') {
             const _rt = document.querySelector('#set-tab-reseau .subtab.active')?.id?.replace('reseau-btn-', '');
             if (_rt === 'interfaces') { rafraichirNodeNetView(sig); }
-            if (_rt === 'net')        { rafraichirNet2110Ptp(sig); rafraichirPtp(sig); }
+            if (_rt === 'net')        { rafraichirNet2110Ptp(sig); rafraichirPtp(sig, true); }
             // 'vue' (graphe cluster) : rafraîchi à l'ouverture d'onglet, pas en poll 2s (statique).
         }
-        if (document.getElementById('set-tab-proxmox')?.style.display !== 'none') {
+        // The CPU map lives in `set-tab-cpu`. This guard named `set-tab-proxmox` (Cluster) since the
+        // tab split of 2026-06-01: the server ran an ssh `nproc` every 2 s on the Cluster tab for a
+        // hidden map, and the CPU tab itself never refreshed. Same rule as above: the element must exist.
+        const _ct = document.getElementById('set-tab-cpu');
+        if (_ct && _ct.style.display !== 'none') {
             rafraichirCpu(sig);
         }
     } catch(e) { if (e.name !== 'AbortError') console.warn('live refresh:', e); }
@@ -13447,11 +13896,17 @@ async function majRole(num, patch) {
 async function creerRole() {
     const label = document.getElementById('role_new_label').value.trim();
     if (!label) { mxlToast(T('settings.roles.need_label'), 'error'); return; }
+    // Number left empty = the next automatic one; a chosen one must be free and never used.
+    const num = document.getElementById('role_new_num').value.trim();
     const r = await fetch('/api/roles', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({label, instance_uuid: document.getElementById('role_new_container').value})
+        body: JSON.stringify({label, num: num || null,
+                              instance_uuid: document.getElementById('role_new_container').value})
     });
-    if (r.ok) document.getElementById('role_new_label').value = '';
+    if (r.ok) {
+        document.getElementById('role_new_label').value = '';
+        document.getElementById('role_new_num').value = '';
+    }
     else mxlToast((await r.json()).error || T('settings.roles.error'), 'error');
     rafraichirRoles();
 }
@@ -13469,8 +13924,8 @@ setInterval(() => {
     if ((document.getElementById('protocoles-tab-emberplus') || {}).style?.display !== 'none' &&
         document.getElementById('set-tab-protocoles')?.style?.display !== 'none') {
         rafraichirEmberStatus();
-        rafraichirRoles();
     }
+    if (document.getElementById('set-tab-emplacements')?.style?.display !== 'none') rafraichirRoles();
 }, 3000);
 
 // ─── Pupitres ATEM ────────────────────────────────────────────
@@ -14226,7 +14681,7 @@ function switchSubTab(groupId, name) {
     if (name === 'mxl' || name === 'installation')
                                  typeof chargerNmosAvance === 'function' && chargerNmosAvance();
     if (name === 'tally')        typeof is07Charger === 'function' && is07Charger();
-    if (name === 'emberplus') { rafraichirEmberStatus(); rafraichirRoles(); }
+    if (name === 'emberplus') rafraichirEmberStatus();
     if (name === 'tsl')      typeof rafraichirTsl === 'function' && rafraichirTsl();
     if (name === 'sap')      typeof rafraichirSap === 'function' && rafraichirSap();
     if (name === 'snmp')     typeof rafraichirSnmp === 'function' && rafraichirSnmp();
@@ -14250,7 +14705,7 @@ let _skhDragData   = null;
 // ── Chargement données ───────────────────────────────────────────
 async function _skhLoadAll() {
     try {
-        const r = await fetch('/api/home/summary');
+        const r = await fetch('/api/topology');
         if (r.ok) {
             const data = await r.json();
             const cs = (data.topology || {}).nodes || [];
@@ -14719,38 +15174,103 @@ async function skhSavePreset() {
 }
 
 // ── Panels ────────────────────────────────────────────────────────
+// A panel is in ONE of these states, and "disabled" is not a fault: it is what the operator
+// asked for (panel powered off, on loan…). It gets the neutral badge, never the orange one.
+function _skhPanelState(p) {
+    if (!p.enabled)  return 'disabled';
+    if (p.connected) return 'connected';
+    // Enabled, not connected, no failure recorded yet: the first attempt is still running.
+    if (!p.error && !p.unreachable_since) return 'connecting';
+    return 'unreachable';
+}
+
+function _skhSince(epoch) {
+    const d = new Date(epoch * 1000);
+    const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return (Date.now() - d.getTime() > 20 * 3600 * 1000)
+        ? d.toLocaleDateString([], { day: '2-digit', month: '2-digit' }) + ' ' + hm : hm;
+}
+
 function _skhRenderPanelsTable() {
     const el = document.getElementById('skh_panels_table');
     if (!el) return;
     if (!_skhPanels.length) { el.innerHTML = '<div class="meta">' + T('settings.js.no_panel_config') + '</div>'; return; }
-    el.innerHTML = `<table style="width:100%;border-collapse:collapse;font-size:0.84em">
+    const BADGE = { connected: 'running', unreachable: 'unreachable', disabled: 'script_disabled', connecting: 'unknown' };
+    const cell = 'padding:var(--space-1) var(--space-2)';
+    el.innerHTML = `<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:0.84em">
         <thead><tr style="color:var(--text-muted);text-align:left;border-bottom:1px solid var(--border)">
-            <th style="padding:var(--space-1) var(--space-2)">Label</th>
-            <th style="padding:var(--space-1) var(--space-2)">IP:Port</th>
-            <th style="padding:var(--space-1) var(--space-2)">${T('settings.js.col_status')}</th>
-            <th style="padding:var(--space-1) var(--space-2)">${T('settings.js.active_mapping')}</th>
-            <th style="padding:var(--space-1) var(--space-2)"></th>
+            <th style="${cell}">Label</th>
+            <th style="${cell}">IP:Port</th>
+            <th style="${cell}"></th>
+            <th style="${cell}">${T('settings.js.col_status')}</th>
+            <th style="${cell}">${T('settings.js.active_mapping')}</th>
+            <th style="${cell}"></th>
         </tr></thead>
         <tbody>${_skhPanels.map(p => {
-            const conn = p.connected;
-            const badge = conn ? '<span style="color:var(--status-running-fg)">' + T('settings.js.connected_dot') + '</span>'
-                               : (p.error ? `<span style="color:var(--status-error-fg)" title="${p.error}">${T('settings.js.error_dot')}</span>`
-                                          : '<span style="color:var(--text-muted)">' + T('settings.js.disconnected_dot') + '</span>');
-            const presetSel = `<select onchange="skhAssignPreset('${p.id}',this.value)" style="max-width:160px">
+            const state = _skhPanelState(p);
+            let detail = '';
+            if (state === 'connected' && p.uptime) detail = escapeHtml(p.uptime);
+            if (state === 'unreachable') {
+                const parts = [];
+                if (p.unreachable_since) parts.push(escapeHtml(T('service.skaarhoj.since').replace('{t}', _skhSince(p.unreachable_since))));
+                if (p.error) parts.push(escapeHtml(p.error));
+                detail = parts.join(' · ');
+            }
+            const presetSel = `<select onchange="skhAssignPreset(this.closest('tr').dataset.id,this.value)" style="max-width:160px">
                 <option value="">{{ _('settings.video.none') }}</option>
-                ${_skhPresets.map(pr => `<option value="${pr.id}"${pr.id===p.preset_id?' selected':''}>${pr.name}</option>`).join('')}
+                ${_skhPresets.map(pr => `<option value="${escapeHtml(pr.id)}"${pr.id===p.preset_id?' selected':''}>${escapeHtml(pr.name)}</option>`).join('')}
             </select>`;
-            return `<tr style="border-bottom:1px solid var(--border)">
-                <td style="padding:var(--space-1) var(--space-2)">${p.label}</td>
-                <td style="padding:var(--space-1) var(--space-2);font-family:var(--font-mono);font-size:0.9em">${p.ip}:${p.port}</td>
-                <td style="padding:var(--space-1) var(--space-2)">${badge}${p.uptime ? ` <span class="meta">${p.uptime}</span>` : ''}</td>
-                <td style="padding:var(--space-1) var(--space-2)">${presetSel}</td>
-                <td style="padding:var(--space-1) var(--space-2)">
-                    <button class="btn" style="padding:2px 8px;font-size:0.8em" onclick="skhDeletePanel('${p.id}')">✕</button>
+            return `<tr data-id="${escapeHtml(p.id)}" data-state="${state}" style="border-bottom:1px solid var(--border)">
+                <td style="${cell};min-width:9em;overflow-wrap:anywhere">${escapeHtml(p.label)}</td>
+                <td style="${cell};font-family:var(--font-mono);font-size:0.9em">${escapeHtml(p.ip)}:${escapeHtml(p.port)}</td>
+                <td style="${cell};white-space:nowrap">
+                    <label class="ctl-switch-inline" style="display:flex;min-height:36px;margin:0">
+                        <input type="checkbox" class="ctl-switch"${p.enabled ? ' checked' : ''}
+                               onchange="skhTogglePanel(this.closest('tr').dataset.id, this)">
+                        <span>${escapeHtml(T('service.skaarhoj.enabled'))}</span>
+                    </label>
+                </td>
+                <td style="${cell}"><span class="badge ${BADGE[state]}">${escapeHtml(T('service.skaarhoj.state_' + state))}</span>${detail ? (state === 'unreachable' ? `<div class="meta" style="overflow-wrap:anywhere">${detail}</div>` : ` <span class="meta">${detail}</span>`) : ''}</td>
+                <td style="${cell}">${presetSel}</td>
+                <td style="${cell}">
+                    <button class="btn" style="padding:2px 8px;font-size:0.8em" onclick="skhDeletePanel(this.closest('tr').dataset.id)">✕</button>
                 </td>
             </tr>`;
         }).join('')}</tbody>
-    </table>`;
+    </table></div>`;
+}
+
+// The connection is made by a background thread: the PUT answers before the panel is reached
+// (or found unreachable, up to 5 s later). Re-read the states twice instead of leaving
+// "connecting" on screen until the next visit of the tab.
+let _skhFollowTimers = [];
+function _skhFollowPanels() {
+    _skhFollowTimers.forEach(clearTimeout);
+    _skhFollowTimers = [1500, 7000].map(ms => setTimeout(async () => {
+        const el = document.getElementById('skh_panels_table');
+        // Not while a mapping list is open: re-rendering would close it under the finger.
+        if (!el || (el.contains(document.activeElement) && document.activeElement.tagName === 'SELECT')) return;
+        try {
+            const r = await fetch('/api/skaarhoj/panels');
+            if (r.ok) { _skhPanels = await r.json(); _skhRenderPanelsTable(); }
+        } catch (e) {}
+    }, ms));
+}
+
+async function skhTogglePanel(id, input) {
+    const enabled = input.checked;
+    input.disabled = true;
+    let ok = false;
+    try {
+        const r = await fetch(`/api/skaarhoj/panels/${encodeURIComponent(id)}`, { method:'PUT',
+            headers:{'Content-Type':'application/json'}, body: JSON.stringify({ enabled }) });
+        ok = r.ok;
+    } catch (e) {}
+    const panel = _skhPanels.find(p => p.id === id);
+    if (ok && panel) Object.assign(panel, { enabled, connected: false, uptime: null, error: '', unreachable_since: null });
+    if (!ok) mxlToast(T('service.skaarhoj.toggle_error'), 'error');
+    _skhRenderPanelsTable();      // on failure this puts the switch back where the server has it
+    if (ok && enabled) _skhFollowPanels();
 }
 
 async function skhAddPanel() {
@@ -14766,6 +15286,7 @@ async function skhAddPanel() {
         const p = await r.json();
         _skhPanels.push({ ...p, connected: false, uptime: null, error: '' });
         _skhRenderPanelsTable();
+        if (p.enabled) _skhFollowPanels();
     } else { mxlToast(T('settings.js.panel_create_error'), 'error'); }
 }
 
@@ -15057,7 +15578,6 @@ async function chargerSettings() {
     if (lp) {
         majApercuLogo(s.brand_logo_url || '');
     }
-    chargerSplash(s);
     onNetModeChange();
     onNetTopologyChange();
     updateMxlRamEstimate();
@@ -15365,68 +15885,6 @@ async function applyHaRole() {
 }
 
 // ─── Personnalisation : sauvegarde des champs texte + upload/suppression du logo ──
-// ── Startup splash (cf. app/splash.py) ─────────────────────────────────────────────────────
-// The preview draws what the container renders (bobimxl.render_splash): same layout, same
-// proportions of the frame height, on a 16:9 frame. The name is an example.
-const SPLASH_KEYS = ['splash_bg', 'splash_logo_pct', 'splash_text', 'splash_text_custom',
-                     'splash_text_pct', 'splash_text_color'];
-let _splashLogo = null;
-function chargerSplash(s) {
-    const sw = document.getElementById('s_splash_enabled');
-    if (!sw) return;
-    sw.setAttribute('aria-pressed', s.splash_enabled === false ? 'false' : 'true');
-    SPLASH_KEYS.forEach(k => {
-        const el = document.getElementById('s_' + k);
-        if (el && s[k] !== undefined && s[k] !== null) el.value = (k.endsWith('_color') || k === 'splash_bg') ? String(s[k]).toLowerCase() : s[k];
-    });
-    _splashLogo = null;
-    if (s.brand_logo_url) {
-        const im = new Image();
-        im.onload = () => { _splashLogo = im; apercuSplash(); };
-        im.src = s.brand_logo_url;
-    }
-    apercuSplash();
-}
-function apercuSplash() {
-    const cv = document.getElementById('splash-preview');
-    if (!cv) return;
-    const v = id => document.getElementById(id).value;
-    const on = document.getElementById('s_splash_enabled').getAttribute('aria-pressed') === 'true';
-    const W = cv.width, H = cv.height, g = cv.getContext('2d');
-    g.fillStyle = on ? v('s_splash_bg') : '#000000';
-    g.fillRect(0, 0, W, H);
-    document.getElementById('s_splash_text_custom').style.display = v('s_splash_text') === 'custom' ? '' : 'none';
-    if (!on) return;
-    let lw = 0, lh = 0;
-    const lp = Math.max(0, Math.min(90, +v('s_splash_logo_pct') || 0));
-    if (_splashLogo && lp > 0) {
-        lh = H * lp / 100; lw = _splashLogo.width * lh / Math.max(1, _splashLogo.height);
-        if (lw > W * 0.9) { lw = W * 0.9; lh = _splashLogo.height * lw / Math.max(1, _splashLogo.width); }
-    }
-    const mode = v('s_splash_text');
-    const text = mode === 'name' ? T('settings.splash.example_name') : (mode === 'custom' ? v('s_splash_text_custom').trim() : '');
-    const size = Math.max(8, H * Math.max(1, Math.min(30, +v('s_splash_text_pct') || 5)) / 100);
-    g.font = 'bold ' + size + 'px "DejaVu Sans", sans-serif';
-    const gap = (lh && text) ? H * 0.04 : 0;
-    let y = (H - (lh + gap + (text ? size : 0))) / 2;
-    if (lh) { g.drawImage(_splashLogo, (W - lw) / 2, y, lw, lh); y += lh + gap; }
-    if (text) {
-        g.fillStyle = v('s_splash_text_color');
-        g.textAlign = 'center'; g.textBaseline = 'top';
-        g.fillText(text, W / 2, y);
-    }
-}
-async function enregistrerSplash() {
-    const payload = {splash_enabled: document.getElementById('s_splash_enabled').getAttribute('aria-pressed') === 'true'};
-    SPLASH_KEYS.forEach(k => { payload[k] = document.getElementById('s_' + k).value; });
-    const out = document.getElementById('save-splash-result');
-    const r = await fetch('/api/settings', {
-        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)
-    });
-    const d = await r.json().catch(() => ({}));
-    if (r.ok) { out.style.color = 'var(--status-running-fg)'; out.textContent = T('settings.splash.saved'); }
-    else { out.style.color = 'var(--status-stopped-fg)'; out.textContent = '✕ ' + (d.error || T('settings.js.error')); }
-}
 async function enregistrerSettingsBranding() {
     const payload = {
         brand_system_name: document.getElementById('s_brand_system_name').value,
@@ -16874,7 +17332,7 @@ function catBouton(e) {
 function catLigne(e) {
   const bouton = catBouton(e);
   const desc = e.description || e.indisponible || (e.manifeste_lu ? '' : CAT_T('no_manifest', 'manifeste illisible — installation refusée'));
-  return '<tr>'
+  return '<tr id="cat-' + escapeHtml(e.genre + '-' + e.type) + '">'
     + '<td style="padding:10px var(--space-2); border-bottom:1px solid var(--border)">'
     +   '<a class="cat-nom" href="' + escapeHtml(e.url) + '" target="_blank" rel="noopener">' + escapeHtml(e.label) + '</a>'
     +   (desc ? '<br><span class="cat-desc">' + escapeHtml(desc) + '</span>' : '')
@@ -16884,6 +17342,76 @@ function catLigne(e) {
     + '<td style="padding:10px var(--space-2); border-bottom:1px solid var(--border)">' + catChip(e.etat) + '</td>'
     + '<td style="padding:10px var(--space-2); border-bottom:1px solid var(--border); text-align:right">' + bouton + '</td>'
     + '</tr>';
+}
+
+// ── Filtre, recherche et tri : sur la liste DÉJÀ LUE, sans nouvelle requête GitHub (quota
+// anonyme de 60 par heure — cf. catSauverActiver). Le choix est une commodité du lecteur :
+// gardé dans son navigateur, jamais en base.
+let _catEntrees = [];
+const _CAT_PREFS = 'bobi.catalogue.vue';
+const _catVue = (() => {
+  const v = { filtre: 'tout', tri: 'nom' };
+  try { Object.assign(v, JSON.parse(localStorage.getItem(_CAT_PREFS) || '{}')); } catch (e) {}
+  // Arrivée par un lien qui désigne UNE ligne (geste de l'assistant) : elle doit être visible.
+  if (/^cat-/.test(new URLSearchParams(typeof location !== 'undefined' ? location.search : '').get('focus') || '')) v.filtre = 'tout';
+  return v;
+})();
+const _CAT_RANG = { maj: 0, absent: 1, locale_plus_recente: 2, inconnu: 3, a_jour: 4 };
+const _catDans = {
+  tout:     () => true,
+  installe: e => !!e.version_installee,
+  maj:      e => e.etat === 'maj',
+  absent:   e => !e.version_installee,
+};
+
+function catAfficher() {
+  const q = (document.getElementById('cat-recherche')?.value || '').trim().toLowerCase();
+  const cherche = e => !q || [e.label, e.type, e.description].some(x => (x || '').toLowerCase().includes(q));
+  // Les compteurs suivent la recherche, pas le filtre : ils disent ce qu'on obtiendrait en cliquant.
+  const vus = _catEntrees.filter(cherche);
+  for (const f of Object.keys(_catDans)) {
+    const n = document.querySelector('[data-cat-n="' + f + '"]');
+    if (n) n.textContent = '(' + vus.filter(_catDans[f]).length + ')';
+  }
+  document.querySelectorAll('[data-cat-filtre]').forEach(b => {
+    const on = b.dataset.catFiltre === _catVue.filtre;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+  const tri = document.getElementById('cat-tri');
+  if (tri) tri.value = _catVue.tri;
+  const ordre = (a, b) => (_catVue.tri === 'etat'
+      ? (_CAT_RANG[a.etat] ?? 9) - (_CAT_RANG[b.etat] ?? 9) : 0)
+    || (a.label || '').localeCompare(b.label || '');
+  const liste = vus.filter(_catDans[_catVue.filtre] || _catDans.tout).sort(ordre);
+  for (const [genre, id] of [['plugin', 'cat-plugins'], ['service', 'cat-services']]) {
+    const lignes = liste.filter(e => e.genre === genre);
+    document.getElementById(id).innerHTML = lignes.length ? lignes.map(catLigne).join('')
+      : (_catEntrees.some(e => e.genre === genre) ? catVideFiltre() : catVide());
+  }
+}
+
+function catVueSauver() {
+  try { localStorage.setItem(_CAT_PREFS, JSON.stringify(_catVue)); } catch (e) {}
+  catAfficher();
+}
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-cat-filtre]');
+  if (!b) return;
+  _catVue.filtre = b.dataset.catFiltre;
+  catVueSauver();
+});
+document.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('cat-recherche')?.addEventListener('input', catAfficher);
+  document.getElementById('cat-tri')?.addEventListener('change', ev => { _catVue.tri = ev.target.value; catVueSauver(); });
+});
+
+// « Rien dans cette catégorie » et « rien ne correspond au filtre » ne disent pas la même chose :
+// le second ne doit pas laisser croire que le catalogue est vide.
+function catVideFiltre() {
+  return '<tr><td colspan="5" class="cat-vide" style="padding:var(--space-2)">'
+       + escapeHtml(CAT_T('empty_filtered', 'Aucun paquet ne correspond à ce filtre.')) + '</td></tr>';
 }
 
 function catVide(n) {
@@ -17255,10 +17783,8 @@ async function catCharger(force) {
     if (chActiver && j.activer_apres !== undefined) chActiver.checked = !!j.activer_apres;
     err.textContent = j.erreur || '';
     catJetonAfficher(/quota/i.test(j.erreur || ''), !!j.jeton_pose);
-    const pl = j.entrees.filter(e => e.genre === 'plugin');
-    const sv = j.entrees.filter(e => e.genre === 'service');
-    document.getElementById('cat-plugins').innerHTML = pl.length ? pl.map(catLigne).join('') : catVide();
-    document.getElementById('cat-services').innerHTML = sv.length ? sv.map(catLigne).join('') : catVide();
+    _catEntrees = j.entrees || [];
+    catAfficher();
   } catch (e) {
     err.textContent = CAT_T('unreachable', 'Publications injoignables : {e}').replace('{e}', e.message);
   }
@@ -17433,6 +17959,16 @@ async function catInstaller(btn, depot, activer) {
     if (j.genre === 'service' && j.redemarrage_requis) {
       out.textContent = CAT_T('svc_done', '{t} {v} installé — redémarrage du contrôleur nécessaire.')
         .replace('{t}', j.type).replace('{v}', j.version);
+      // ★ The restart is offered HERE, not only named: the only button was the « ↻ » of the top
+      //   bar, which nothing pointed at (tester, 2026-12-06). It is that same button, clicked.
+      const navRestart = document.getElementById('nav-service-restart');
+      if (navRestart) {
+        const b = document.createElement('button');
+        b.className = 'btn btn-blue'; b.style.marginLeft = '8px';
+        b.textContent = CAT_T('svc_restart_now', 'Redémarrer maintenant');
+        b.onclick = () => navRestart.click();
+        out.appendChild(b);
+      }
     } else if (j.activee && j.derive) {
       // ★ Activer ne redéploie RIEN : les conteneurs en marche gardent le script qu'ils ont
       // reçu. Dire « installé et activé » sans ce nombre laisserait croire le parc à jour.
@@ -17738,15 +18274,20 @@ function _drawServices() {
               + setT('settings.st.on_demand') + '</span>'
             : '<span class="meta">—</span>';
         if (s.has_runtime !== false) {
-            if (s.enabled === true)       enBadge = '<span class="badge ready">oui</span>';
-            else if (s.enabled === false) enBadge = '<span class="badge stopped">non</span>';
+            if (s.enabled === true)       enBadge = '<span class="badge ready">' + setT('settings.st.svc_yes') + '</span>';
+            else if (s.enabled === false) enBadge = '<span class="badge stopped">' + setT('settings.st.svc_no') + '</span>';
         }
         const nVers = (s.versions || []).length;
         const configCall = `switchSetTab('${_escp(s.nav_tab)}')${s.tab_group && s.tab_group !== s.nav_tab
             ? `;switchSubTab('${_escp(s.nav_tab)}','${_escp(s.id)}')` : ''}`;
         const detailId = `svc-detail-${_escp(s.id)}`;
-        return `<tr style="cursor:pointer" onclick="_toggleSvcDetail('${_escp(s.id)}')">
-            <td style="${td}"><strong>${_escp(s.label)}</strong>${anoBadge}
+        // ★ The chevron says the row unfolds: the switch « Enabled » lives in the unfolded part,
+        //   and nothing showed it was there (tester, 2026-12-06).
+        const ouvert = open.has(s.id);
+        return `<tr id="svc-row-${_escp(s.id)}" style="cursor:pointer" onclick="_toggleSvcDetail('${_escp(s.id)}')"
+                    aria-expanded="${ouvert}" aria-controls="${detailId}">
+            <td style="${td}"><span class="svc-chev" aria-hidden="true">${ouvert ? '▾' : '▸'}</span>
+                <strong>${_escp(s.label)}</strong>${anoBadge}
                 <div class="meta" style="font-size:0.82em">${
                   s.anomalie ? _escp(s.anomalie) : _escp(s.description || s.id)}</div></td>
             <td style="${td}"><span class="meta">v${_escp(s.version)}</span></td>
@@ -17769,9 +18310,17 @@ function _drawServices() {
     });
 }
 
-function _toggleSvcDetail(id) {
+function _toggleSvcDetail(id, forceOpen) {
     const el = document.getElementById(`svc-detail-${id}`);
-    if (el) el.style.display = el.style.display === 'none' ? '' : 'none';
+    if (!el) return;
+    const ouvrir = forceOpen || el.style.display === 'none';
+    el.style.display = ouvrir ? '' : 'none';
+    const row = document.getElementById(`svc-row-${id}`);
+    if (row) {
+        row.setAttribute('aria-expanded', String(ouvrir));
+        const chev = row.querySelector('.svc-chev');
+        if (chev) chev.textContent = ouvrir ? '▾' : '▸';
+    }
 }
 
 function _svcDetailHtml(s) {
@@ -18065,9 +18614,31 @@ function _appliquerSousOnglet(onglet, sous) {
     try {
         if (onglet === 'deploiement' && typeof switchDeployTab === 'function') switchDeployTab(sous);
         else if (onglet === 'reseau' && typeof switchReseauTab === 'function') switchReseauTab(sous);
+        else if (onglet === 'noeuds' && typeof noeudsChoisir === 'function') noeudsChoisir(sous);
         else if (typeof switchSubTab === 'function'
                  && document.getElementById(onglet + '-tab-' + sous)) switchSubTab(onglet, sous);
     } catch (e) { /* un sous-onglet inconnu ne doit pas casser la page */ }
+}
+
+// `?focus=<id>` : a link that names a BLOCK, not only a tab. The wizard's gestures landed at the
+// top of a long tab — Build opens on the distribution zip, Security on passwords — and the tester
+// did not find the block meant (2026-12-06). Waits for the block to be rendered and visible: the
+// catalogue and the Services table are filled asynchronously.
+function _setFocusBlock() {
+    const id = new URLSearchParams(typeof location !== 'undefined' ? location.search : '').get('focus');
+    if (!id || !/^[\w-]+$/.test(id)) return;
+    const t0 = Date.now();
+    (function essai() {
+        const el = document.getElementById(id);
+        if (el && el.offsetParent !== null) {
+            if (id.startsWith('svc-row-')) _toggleSvcDetail(id.slice('svc-row-'.length), true);
+            el.scrollIntoView({block: 'center', behavior: 'smooth'});
+            el.classList.add('set-focus');
+            setTimeout(() => el.classList.remove('set-focus'), 4500);
+            return;
+        }
+        if (Date.now() - t0 < 10000) setTimeout(essai, 250);
+    })();
 }
 
 // ─── Init ────────────────────────────────────────────────────
@@ -18084,9 +18655,11 @@ document.addEventListener('DOMContentLoaded', () => {
     switchSetGroup(tabGroupOf(tab));
     // Le sous-onglet s'applique APRÈS l'onglet : son panneau doit exister et être visible.
     if (sous) _appliquerSousOnglet(tab, sous);
+    _setFocusBlock();
     window.addEventListener('hashchange', () => {
         const h = _setLireHash();
         if (!h.onglet || !SET_TABS.includes(h.onglet)) return;
+        if (h.sous) _setSousOnglet[h.onglet] = h.sous;   // sinon switchSetTab réécrirait l'ancien sous-onglet
         switchSetGroup(tabGroupOf(h.onglet));
         if (h.sous) _appliquerSousOnglet(h.onglet, h.sous);
     });

@@ -337,9 +337,9 @@ def asset_source(asset_id, version=None):
     volume). `version` : celle demandée (sinon la version par défaut, l'original d'abord)."""
     from . import media_registry as mr
     ver = mr.resolve_version(asset_id, version)
-    r = mr.db().execute("""SELECT node_id, path FROM media_files WHERE asset_id=? AND state='present' AND growing=0
-                           AND share_id=0 AND kind='main' AND version=? ORDER BY node_id LIMIT 1""",
-                        (asset_id, ver)).fetchone()
+    r = mr.first_on_live_node(mr.db().execute("""SELECT node_id, path FROM media_files WHERE asset_id=? AND state='present' AND growing=0
+                           AND share_id=0 AND kind='main' AND version=? ORDER BY node_id""",
+                        (asset_id, ver)).fetchall())
     if not r:
         raise ValueError("aucune copie présente de ce média sur un nœud : le rapatrier d'abord")
     return r["node_id"], r["path"]
@@ -658,6 +658,18 @@ def _requeue(job, why):
 
 
 # ─── Transferts par l'hôte (accès `copy`) ─────────────────────────────────────
+def _src_node(job):
+    """The job's source node, or an error that says what happened: a node removed from the cluster
+    gave « 'NoneType' object has no attribute 'get' » (2026-12-06). « Relancer » takes the source
+    again on a node that holds the media (retry)."""
+    node = db_get_node(job["src_node_id"])
+    if not node:
+        raise RuntimeError("le nœud de la source (n° %s) ne fait plus partie du cluster%s" % (
+            job["src_node_id"], " : « Relancer » prend la source sur un autre nœud qui a le média" if job.get("src_asset")
+            else " : refaire le job depuis une copie présente"))
+    return node
+
+
 def _host_abs(node, project_id, rel):
     from .docker_compute import project_media_dir
     return project_media_dir(node, project_id).rstrip("/") + "/" + rel
@@ -667,7 +679,7 @@ def _start_copy_in(job, t):
     def run():
         from . import node_driver
         try:
-            node = db_get_node(job["src_node_id"])
+            node = _src_node(job)
             src = _host_abs(node, job["project_id"], job["src_path"])
             url = "%s/farm/upload/%s" % (_base_url(t), job["token"])
             rc, out, err = node_driver.host_exec(
@@ -741,7 +753,7 @@ def _start_return(job, worker):
 
     def run():
         try:
-            node = db_get_node(job["src_node_id"])
+            node = _src_node(job)
             final = _host_abs(node, job["project_id"], dest)
             d, b = posixpath.split(final)
             stem, ext = posixpath.splitext(b)
@@ -1057,11 +1069,9 @@ def _mark_waiting(job, ts_list):
 
 
 def _loop():
+    from . import liveness
     while True:
-        try:
-            tick()
-        except Exception as e:
-            log.exception("ferme de transcodage : %s", e)
+        liveness.tick("transcode-farm", tick, log=log)
         time.sleep(TICK_S)
 
 
@@ -1097,6 +1107,13 @@ def retry(job_id):
         raise LookupError("job introuvable")
     if job["status"] not in FINISHED:
         raise ValueError("job encore actif")
+    # Source on a node that left the cluster: taken again on a node that holds the same version.
+    if job.get("src_asset") and job["src_kind"] == "local" and not db_get_node(job["src_node_id"]):
+        from . import media_registry as mr
+        v = mr.db().execute("SELECT version FROM media_files WHERE node_id=? AND share_id=0 AND path=?",
+                            (job["src_node_id"], job["src_path"])).fetchone()
+        node_id, path = asset_source(job["src_asset"], v["version"] if v else None)
+        _update(job_id, FINISHED, src_node_id=node_id, src_path=path)
     _update(job_id, FINISHED, status="pending", attempts=0, error=None, progress=0, phase=None,
             worker_vmid=None, worker_node_id=None, worker_job_id=None, server_vmid=None, token=None,
             access=None, work_input=None, work_output=None, out_node_id=None, out_path=None,

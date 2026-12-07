@@ -77,6 +77,7 @@ import re
 import threading
 
 from . import core_pool
+from . import remote_cmd as _rc
 from .database import db_get_node, db_get_nodes, db_add_alert, db_get_containers
 from .episodes import EtatEpisodes as _Episodes
 
@@ -264,15 +265,16 @@ def variante_mxl(node_id, force=False):
         return hit[1]
     from . import node_driver
     node = db_get_node(node_id) or {}
-    image = (node.get("compute_image") or "").strip()
+    image = _rc.safe_image((node.get("compute_image") or "").strip())
     res = None
     if image:
         try:
             node_driver.host_exec(node, "cat > /tmp/_mxlvar.py",
                                   input_data=_SONDE_VARIANTE, timeout=30)
             rc, out, _ = node_driver.host_exec(
-                node, "docker run --rm -v /tmp/_mxlvar.py:/tmp/v.py --entrypoint python3 %s "
-                      "/tmp/v.py 2>/dev/null | tail -1" % image, timeout=120)
+                node, _rc.quote_argv(["docker", "run", "--rm", "-v", "/tmp/_mxlvar.py:/tmp/v.py",
+                                      "--entrypoint", "python3", image, "/tmp/v.py"])
+                      + " 2>/dev/null | tail -1", timeout=120)
             chemin = (out or "").strip()
             if rc == 0 and chemin.endswith(".so.1.1"):
                 rc2, flags, _ = node_driver.host_exec(

@@ -50,6 +50,7 @@ RUNTIME_IMAGE_DIRS = ["plugins/_compute_runtime", "plugins/_compute_gpu_runtime"
 # Fichiers individuels à la racine.
 CORE_FILES = [
     "main.py", "requirements.txt", "bobistudio.service",
+    "bobistudio-monitor.service",   # split orchestrator (app/process_split.py): installed only when on
     "config_local.example.py", "install.sh", "install/install.py", "build_info.json",
     # Doc publique de la racine. INSTALL/INFRASTRUCTURE/HA/THIRD-PARTY sont rendus par la page
     # Aide (/api/doc) : les OMETTRE ici casserait l'aide en ligne sur toute instance installée.

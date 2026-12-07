@@ -40,6 +40,7 @@ from datetime import datetime, timedelta
 
 from .database import db_add_alert, get_db
 from .episodes import EtatEpisodes
+from .live_state import runs_in_monitor  # web role: runs in the monitor process
 
 log = logging.getLogger(__name__)
 
@@ -54,10 +55,20 @@ _starting = {}             # vmid → time.time() of the redeploy/restart (see S
 
 
 def mark_starting(vmid):
-    """A redeploy or a restart begins: its startup is not a missed deadline."""
+    """A redeploy or a restart begins: its startup is not a missed deadline.
+
+    Called by deploy/restart, which run in the WEB process once the orchestrator is split, while
+    the misses are counted in the monitor process (`note`, from the metrics poll): the mark is
+    sent there with the time of the call (2026-12-06 — a web-side mark was never seen by the
+    counter, so a redeployed wall had its startup counted and lost its guarantee for 24 h)."""
+    _mark_starting_at(vmid, time.time())
+
+
+@runs_in_monitor("deadlines.mark_starting")
+def _mark_starting_at(vmid, at):
     try:
         with _lock:
-            _starting[int(vmid)] = time.time()
+            _starting[int(vmid)] = float(at)
     except (TypeError, ValueError):
         pass
 
@@ -233,3 +244,12 @@ def purge(days=8):
         db.commit()
     except Exception as e:                                     # noqa: BLE001
         log.warning("deadlines: purge failed: %s", e)
+
+
+# ─── Shared with the web process (app/live_state.py) ─────────────────────────────────────
+# `_last` is filled by the metrics poll (monitor process) and read by web routes: the Murs page,
+# the container panel, the project guarantee. Missing from the split until 2026-12-06: every
+# page said « no witness » while the scripts published one (shard #1524: 0 missed, 18.6 ms).
+from . import live_state as _live_state                                       # noqa: E402
+
+_live_state.share(globals(), "deadlines", ("_last",))

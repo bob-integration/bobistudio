@@ -75,24 +75,34 @@ def _cleanup_fabric_on_destroy(vmid):
                 orphan_refs.append(int(ref))
     for ref in orphan_refs:
         try:
-            detruire_container(ref)                 # lignes déjà retirées → cleanup récursif = no-op
+            from .ops_journal import auto_actor
+            # Cascade automatique (shard orphelin) : auteur nommé, jamais l'humain du geste initial.
+            detruire_container(ref, actor=auto_actor("fabric cleanup"))
         except Exception as _e:
             log.warning("teardown shard orphelin %s : %s", ref, _e)
 
 
-def detruire_container(vmid, progress=None):
+def detruire_container(vmid, progress=None, actor=None):
     """Détruit le CT (stop vérifié + DELETE confirmé, 1 retry forcé).
     `progress(msg)` : callback optionnel recevant chaque sous-étape (utilisé
     par le RAZ pour streamer le détail ; None → seulement alertes + log).
     SÉRIALISÉ PAR VMID (vmlocks) : un destroy concurrent d'un deploy/restart
-    du même vmid racerait sur l'agent-nœud / l'API Docker."""
+    du même vmid racerait sur l'agent-nœud / l'API Docker.
+
+    `actor` : auteur du geste, RÉSOLU DANS LE FIL DE LA REQUÊTE par la vue
+    (`ops_journal.current_actor()`) et passé jusqu'ici — cette fonction tourne dans un thread de
+    fond, où le contexte Flask a disparu. None = appel interne (cascade, boucle) → « automatique »."""
     from .vmlocks import verrou_vmid
     with verrou_vmid(vmid, op="destroy"):
-        return _detruire_container_locked(vmid, progress=progress)
+        return _detruire_container_locked(vmid, progress=progress, actor=actor)
 
 
-def _detruire_container_locked(vmid, progress=None):
+def _detruire_container_locked(vmid, progress=None, actor=None):
     _p = progress or (lambda m: None)
+    # Contexte du conteneur FIGÉ avant tout : après la destruction, la ligne en base n'existe plus
+    # et rien ne dirait plus de quoi il s'agissait (cf. ops_journal.container_snapshot).
+    from . import ops_journal
+    _snap = ops_journal.container_snapshot(vmid)
     # Libère les cœurs CPU épinglés (pool de pinning Docker), quel que soit le backend — évite les
     # allocations orphelines. Best-effort.
     try:
@@ -219,9 +229,12 @@ def _detruire_container_locked(vmid, progress=None):
             _nmos.notify_state_change()
         except Exception as _e:
             log.warning(f"purge orphelins NMOS après suppression {vmid} : {_e}")
+        ops_journal.record_lifecycle("destroy", vmid, actor=actor, snapshot=_snap)
         return _res
     # Ligne introuvable en base : rien à détruire côté nœud, rien à purger.
     _p(f"container {vmid} introuvable en base")
+    ops_journal.record_lifecycle("destroy", vmid, actor=actor, snapshot=_snap, ok=False,
+                                 detail="no such container in the database")
     return
 
 
@@ -358,10 +371,13 @@ def _detach_from_other_projects(vmid, project_id, label):
                            params={"label": label, "project": d["name"]})
 
 
-def redemarrer_container(vmid):
+def redemarrer_container(vmid, actor=None):
     # MTL --rm → re-run depuis le deploy_config. Compute (pas --rm) → docker start (ou
     # re-déploiement si le conteneur a disparu).
     # SÉRIALISÉ PAR VMID (vmlocks) — cf. deployer_script/detruire_container.
+    # `actor` : résolu dans le fil de la REQUÊTE par la vue, jamais ici (thread de fond). La boucle
+    # `main.py:surveillance()` passe `auto_actor("surveillance")` : ses redémarrages sont des faits
+    # de la machine, et les confondre avec un geste humain noierait les gestes humains.
     from .vmlocks import verrou_vmid
     with verrou_vmid(vmid, op="restart"):
         # Un restart MANUEL sort le container de la quarantaine crash-loop (audit B3) :
@@ -370,18 +386,24 @@ def redemarrer_container(vmid):
         reset_crash_loop(vmid)
         from . import deadlines                     # its startup is not a missed deadline
         deadlines.mark_starting(vmid)
-        return _redemarrer_container_locked(vmid)
+        return _redemarrer_container_locked(vmid, actor=actor)
 
 
-def _redemarrer_container_locked(vmid):
+def _redemarrer_container_locked(vmid, actor=None):
+    from . import ops_journal
     _cd = db_get_container(vmid)
     if _cd:
         from . import docker_compute
         if docker_compute.is_compute_container(_cd):
             ajouter_alerte("alert.deploy.redemarrage_compute", "info", params={"vmid": vmid})
-            return docker_compute.start_compute(vmid)
-        from . import docker_driver
-        ajouter_alerte("alert.deploy.redemarrage_docker", "info", params={"vmid": vmid})
-        return docker_driver.start_docker(vmid)
+            _ok = docker_compute.start_compute(vmid, actor=actor)
+        else:
+            from . import docker_driver
+            ajouter_alerte("alert.deploy.redemarrage_docker", "info", params={"vmid": vmid})
+            _ok = docker_driver.start_docker(vmid)
+        ops_journal.record_lifecycle("restart", vmid, actor=actor, ok=bool(_ok))
+        return _ok
     ajouter_alerte("alert.deploy.redemarrage_introuvable", "warning", params={"vmid": vmid})
+    ops_journal.record_lifecycle("restart", vmid, actor=actor, ok=False,
+                                 detail="no such container in the database")
     return False

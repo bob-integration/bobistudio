@@ -35,7 +35,7 @@ def check(nom, cond, detail=""):
 
 
 if not shutil.which("node"):
-    print("node absent : garde ignorée")
+    print("SKIP(tool): node absent - nothing checked")
     sys.exit(0)
 
 PROG = r"""

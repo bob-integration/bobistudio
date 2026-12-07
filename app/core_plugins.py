@@ -19,6 +19,7 @@ import shutil
 import sys
 
 from . import version as _v
+from . import remote_cmd as _rc
 
 log = logging.getLogger(__name__)
 
@@ -565,6 +566,9 @@ def validate_package(src_dir) -> tuple:
                     "controle IGNORE", _cmin, _v.VERSION)
     if not _SAFE_ID.match(str(manifest.get("id", ""))):
         return None, "id invalide (autorisé : lettres, chiffres, _ et -)"
+    # The version names a directory (`versions/<version>/`): same strictness as the id.
+    if _rc.safe_version(manifest.get("version")) is None:
+        return None, "version invalide (autorisé\u00a0: lettres, chiffres, . _ + -\u00a0; sans « .. »)"
     if not os.path.isfile(os.path.join(src_dir, "__init__.py")):
         return None, "__init__.py manquant"
     return manifest, None
@@ -607,8 +611,17 @@ def _clear_flat(d):
             shutil.rmtree(p)
 
 
+def _version_dir(svc_dir, version):
+    """`<svc_dir>/versions/<version>`. `version` becomes a directory name, and it comes from a
+    package manifest or a request: anything that is not a plain version string is refused
+    (ValueError), never joined."""
+    if _rc.safe_version(version) is None:
+        raise ValueError("version invalide\u00a0: %.40r (lettres, chiffres, . _ + -)" % (version,))
+    return os.path.join(svc_dir, "versions", version)
+
+
 def _archive_current(svc_dir, cur_ver):
-    dest = os.path.join(svc_dir, "versions", cur_ver)
+    dest = _version_dir(svc_dir, cur_ver)
     os.makedirs(dest, exist_ok=True)
     for name in _flat_names(svc_dir):
         s = os.path.join(svc_dir, name)
@@ -628,6 +641,8 @@ def _merge_versions(src_dir, dst_dir):
     dst_vdir = os.path.join(dst_dir, "versions")
     for ver in os.listdir(src_vdir):
         s = os.path.join(src_vdir, ver)
+        if _rc.safe_version(ver) is None:
+            continue
         d = os.path.join(dst_vdir, ver)
         if os.path.isdir(s) and not os.path.isdir(d):
             shutil.copytree(s, d)
@@ -651,7 +666,7 @@ def install_package(src_dir, *, activate: bool) -> dict:
         _copy_into(src_dir, tdir, _flat_names(src_dir))
         _merge_versions(src_dir, tdir)
     else:
-        dest = os.path.join(tdir, "versions", ver)
+        dest = _version_dir(tdir, ver)
         if os.path.isdir(dest):
             shutil.rmtree(dest)
         _copy_into(src_dir, dest, _flat_names(src_dir))
@@ -669,7 +684,7 @@ def activate_version(service_id, version) -> dict:
     cur = entry["manifest"].get("version")
     if version == cur:
         return {"id": service_id, "version": version}
-    vdir = os.path.join(tdir, "versions", version)
+    vdir = _version_dir(tdir, version)
     if not os.path.isdir(vdir):
         raise ValueError(f"version {version} introuvable")
     # Same rule as installation: refused when that version needs a newer core (2026-11-09).
@@ -707,4 +722,4 @@ def export_version_dir(service_id, version):
     cur = entry["manifest"].get("version")
     if version == cur:
         return entry["dir"], version
-    return os.path.join(entry["dir"], "versions", version), version
+    return _version_dir(entry["dir"], version), version

@@ -181,11 +181,9 @@ def renouveler_controleur():
 
 
 def _boucle():
+    from . import liveness
     while True:
-        try:
-            verifier()
-        except Exception as e:
-            log.error("échéance des certificats : vérification en échec (%s)", e)
+        liveness.tick("cert-expiry", verifier, log=log)
         time.sleep(PERIODE_S)
 
 

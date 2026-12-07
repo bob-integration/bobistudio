@@ -275,8 +275,8 @@ def main():
     # L'abstention est ANNONCÉE avec le marqueur NON MESURÉ : une garde qui se taît quand sa
     # dépendance manque devient une garde inerte que personne ne remarque.
     if not _ca_dispo.ca_available():
-        print("  · NON MESURÉ : aller-retour HTTPS et plancher TLS 1.2 — aucune CA de "
-              "contrôleur sur cette machine (tls/ absent, non versionné).")
+        print("  SKIP(env): HTTPS round trip and TLS 1.2 floor not run - no controller CA on "
+              "this machine (tls/ absent, not versioned)")
     else:
         s = socket.socket()
         s.bind(("127.0.0.1", 0))
@@ -313,7 +313,8 @@ def main():
                 verifier(refuse, "un client limité à TLS 1.1 est REFUSÉ (cheroot accepterait tout "
                                  "par défaut)")
             except (ValueError, ssl.SSLError) as e:
-                print("  · TLS 1.1 non testable ici : l'OpenSSL local ne sait plus le parler (%s)" % e)
+                print("  SKIP(env): TLS 1.1 refusal not exercised - the local OpenSSL no longer "
+                      "speaks it (%s)" % " ".join(str(e).split()))
             # La poignée de main ci-dessus ne suffit pas : l'OpenSSL de Debian 13 refuse TLS 1.1 DE
             # LUI-MÊME, donc retirer notre minimum ne changeait rien ici (mutation M1, survivante).
             # On vérifie donc le contexte que le serveur porte réellement : c'est lui qui rend la

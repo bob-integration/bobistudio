@@ -66,7 +66,7 @@ def ok(cond, titre, detail=""):
 
 
 if not os.path.isfile(os.path.join(GUI, "image", "native_fmt.h")):
-    print("  --   plugin plugin_gui absent ou antérieur à 0.1.4 (%s) : tout est SAUTÉ" % GUI)
+    print("SKIP(component): plugin_gui plugin absent or older than 0.1.4 (%s) - nothing checked" % GUI)
     sys.exit(0)
 TMP = tempfile.mkdtemp(prefix="verif_ng_formats_")
 

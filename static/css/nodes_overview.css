@@ -1,0 +1,79 @@
+/* Vue d'ensemble des nœuds (Réglages → Nœuds & Matériel → Vue d'ensemble) — cf. static/nodes_overview.js.
+ * Le schéma est une GRILLE : [bus de contrôle] [carte] [un tronc par switch RDMA] ; les traits sont
+ * des bordures de cellules, la page reste fluide. Sous 900 px, les traits disparaissent (les liens
+ * RDMA restent écrits sur chaque carte). */
+
+.ov-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: var(--space-3); margin-bottom: var(--space-4); }
+.ov-tile {
+    display: flex; flex-direction: column; gap: 4px; padding: var(--space-3);
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; min-width: 0;
+}
+.ov-val { font-size: 1.6em; font-weight: 600; color: var(--text-strong); font-variant-numeric: tabular-nums; }
+.ov-tile.is-ok .ov-val { color: var(--status-running-fg); }
+.ov-tile.is-warn { border-color: var(--status-warning-fg); }
+.ov-tile.is-warn .ov-val { color: var(--status-warning-fg); }
+.ov-tile.is-bad { border-color: var(--status-stopped-fg); }
+.ov-tile.is-bad .ov-val { color: var(--status-stopped-fg); }
+
+.ov-main { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: flex-start; }
+.ov-schema { flex: 999 1 560px; min-width: 0; background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; padding: var(--space-3); }
+.ov-side { flex: 1 1 280px; max-width: 420px; display: flex; flex-direction: column; gap: 8px;
+           background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; padding: var(--space-3); }
+.ov-side h3 { margin: 0 0 4px; font-size: 0.78em; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); }
+.ov-todo { display: block; padding: 10px 12px; border-radius: 6px; color: var(--text); text-decoration: none; min-height: 44px; box-sizing: border-box;
+           background: var(--bg-hover); border-left: 3px solid var(--border); }
+.ov-todo.is-error { border-left-color: var(--status-stopped-fg); background: var(--status-stopped-bg); }
+.ov-todo.is-warn { border-left-color: var(--status-warning-fg); background: var(--status-warning-bg); }
+@media (hover: hover) { .ov-todo:hover { filter: brightness(1.15); } }
+.ov-todo:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Grille du schéma */
+.ov-grid { --line: 2px; --ctl: #3b82f6; --rdma: #f59e0b;
+           display: grid; row-gap: 12px; }   /* columns set by the script (count of RDMA switches) */
+.ov-ctrl, .ov-sw { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-radius: 8px; background: var(--bg-hover); border: 1px solid var(--accent); }
+.ov-ctrl { max-width: 340px; }
+.ov-ctrl.is-here { border-style: dashed; }
+.ov-sw { border-color: var(--rdma); margin-left: 8px; min-width: 0; overflow-wrap: anywhere; }
+.ov-bus, .ov-trunk { position: relative; margin-top: -6px; margin-bottom: -6px; }   /* lines run through the row gap */
+.ov-bus::before, .ov-trunk::before { content: ""; position: absolute; left: calc(50% - 1px); width: var(--line); background: var(--ctl); }
+.ov-trunk::before { background: var(--rdma); }
+.ov-v-full::before { top: 0; bottom: 0; }
+.ov-v-top::before { top: 0; height: calc(50% + 1px); }
+.ov-v-bottom::before { top: 50%; bottom: 0; }
+.ov-trunk:not(.ov-v-full):not(.ov-v-top)::before { display: none; }
+.ov-stub::after { content: ""; position: absolute; left: 50%; right: 0; top: calc(50% - 1px); height: var(--line); background: var(--ctl); }
+.ov-stub-l::after { content: ""; position: absolute; left: 0; right: 50%; top: calc(50% - 1px); height: var(--line); background: var(--rdma); }
+
+.ov-card {
+    display: flex; flex-direction: column; gap: 7px; padding: 10px 14px; min-width: 0;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 8px; color: var(--text); text-decoration: none;
+}
+@media (hover: hover) { .ov-card:hover { border-color: var(--accent); } }
+.ov-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ov-card.is-off { border-color: var(--status-stopped-fg); }
+.ov-card.is-ctrl { border-color: var(--accent); }
+.ov-l1, .ov-l2, .ov-sig { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.ov-l1 strong { color: var(--text-strong); }
+.ov-badges { margin-left: auto; display: flex; flex-wrap: wrap; gap: 4px; }
+.ov-badge { font-size: 0.8em; padding: 1px 7px; border-radius: 9px; background: var(--bg-hover); }
+.ov-badge--2110 { background: var(--status-running-bg); color: var(--status-running-fg); }
+.ov-badge--ctrl { background: var(--accent-soft); color: var(--accent); }
+.ov-l2 { font-size: 0.92em; }
+.ov-bmc { margin-left: auto; }
+.ov-g { display: inline-flex; align-items: center; gap: 6px; }
+.ov-g .ctl-gauge { --ctl-gauge-w: 64px; }
+.ov-sig { font-size: 0.86em; }
+.ov-chip { padding: 1px 8px; border-radius: 9px; background: var(--bg-hover); }
+.ov-chip--nic2110 { background: var(--status-running-bg); color: var(--status-running-fg); }
+.ov-chip--rdma { background: var(--status-warning-bg); color: var(--status-warning-fg); }
+.ov-ok { color: var(--status-running-fg); }
+.ov-warn { color: var(--status-warning-fg); }
+.ov-bad { color: var(--status-stopped-fg); }
+.ov-air { color: var(--status-stopped-fg); font-weight: 600; }
+.ov-legend { margin: var(--space-3) 0 0; }
+
+@media (max-width: 900px) {
+    .ov-grid { grid-template-columns: minmax(0, 1fr) !important; }
+    .ov-bus, .ov-trunk, .ov-sw { display: none; }
+    .ov-side { max-width: none; }
+}

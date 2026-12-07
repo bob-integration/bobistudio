@@ -448,13 +448,15 @@ def _due(now):
 
 
 def _loop():
+    from . import liveness
     time.sleep(_FIRST_DELAY_S)
     while True:
         try:
             if _due(time.time()):
                 check()
+            liveness.beat("update-watch")
         except Exception as e:
-            log.error("update watch: loop error (%s)", e)
+            liveness.fail("update-watch", log, e)
         time.sleep(_TICK_S)
 
 

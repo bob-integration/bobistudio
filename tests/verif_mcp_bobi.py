@@ -128,6 +128,47 @@ except RuntimeError as e:
     cas("chemin hors surface refusé avant tout réseau", True,
         "hors de la surface" in str(e))
 
+print()
+print("── chemins À TROU (journaux d'un conteneur) ──")
+# ★ POURQUOI CE BLOC. Les sept premiers outils visaient un chemin FIXE ; `journaux_conteneur`
+# porte son vmid DANS le chemin. La garde du transport (« hors de la surface déclarée ») ne peut
+# donc plus être une simple appartenance à un ensemble — elle devient un gabarit, dont le trou
+# n'accepte que des chiffres. Si ce gabarit s'élargissait, la surface ne voudrait plus rien dire.
+
+for nom in ("journal_exploitation", "journaux_conteneur", "export_journaux"):
+    cas("outil %s déclaré" % nom, True, nom in M.OUTILS)
+
+o = OrchBouchon()
+M._appel(o, {"name": "journaux_conteneur",
+             "arguments": {"vmid": 1355, "lines": 200, "grep": "shard"}})
+cas("le vmid va dans le CHEMIN, le reste en query",
+    [("/api/containers/1355/logs", {"lines": 200, "grep": "shard"})], o.vus)
+
+o = OrchBouchon()
+r = M._appel(o, {"name": "journaux_conteneur", "arguments": {"lines": 200}})
+cas("vmid manquant : erreur rendue", True, bool(r.get("isError")))
+cas("… et AUCUNE requête n'est partie", [], o.vus)
+
+o = OrchBouchon()
+r = M._appel(o, {"name": "journaux_conteneur", "arguments": {"vmid": "../deploy"}})
+cas("vmid non entier : erreur rendue", True, bool(r.get("isError")))
+cas("… et AUCUNE requête n'est partie", [], o.vus)
+
+o = OrchBouchon()
+M._appel(o, {"name": "journal_exploitation", "arguments": {"vmid": 1355, "category": "lifecycle"}})
+cas("le journal d'exploitation garde ses filtres en query",
+    [("/api/ops-journal", {"vmid": 1355, "category": "lifecycle"})], o.vus)
+
+for mauvais in ("/api/containers/1/logs/../../deploy", "/api/containers/abc/logs",
+                "/api/containers/1/deploy", "/api/nodes/1/journal"):
+    try:
+        M.Orchestrateur().get(mauvais)
+        cas("chemin fabriqué refusé : %s" % mauvais, "refus", "PASSÉ")
+    except RuntimeError as e:
+        cas("chemin fabriqué refusé : %s" % mauvais, True, "hors de la surface" in str(e))
+
+cas("un gabarit au moins est compilé", True, len(M._GABARITS) >= 1)
+
 print("── boucle stdio de bout en bout ──")
 entree = io.StringIO("\n".join([
     json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize",

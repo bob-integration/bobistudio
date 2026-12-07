@@ -1,0 +1,72 @@
+{
+ "_source": "plugins/mixer/control.js 0.23.75 (c6992d2), scénario de tests/verif_mixer_multi_me_ui.js",
+ "page": "e7c986637b21af01ab0ff5d22063aa4a0707101e654be8ba68267a8342f5d9c4",
+ "rows1000": "05e13785d89844ca18b5fe2a6fd11c54603759391feba75a83acdada8dea3ada",
+ "shift": "69e122543bb832ee0d02433f3523317b839575a852506c7f247e9a97a0b27529",
+ "posts": [
+  [
+   "plugin/pgm",
+   {
+    "input": 2
+   }
+  ],
+  [
+   "plugin/pvw",
+   {
+    "input": 3
+   }
+  ],
+  [
+   "plugin/take",
+   {
+    "duration_ms": 0
+   }
+  ],
+  [
+   "plugin/targets",
+   {
+    "bgd": true,
+    "keyer": true,
+    "keyers": [
+     true
+    ]
+   }
+  ],
+  [
+   "plugin/keyer/active",
+   {
+    "keyer": 1,
+    "active": true
+   }
+  ],
+  [
+   "plugin/keyer/input",
+   {
+    "keyer": 1,
+    "input": 4
+   }
+  ],
+  [
+   "plugin/preset",
+   {
+    "mode": "wipe",
+    "wipe": {
+     "direction": "linear",
+     "angle": 0,
+     "center_x": 0.5,
+     "center_y": 0.5,
+     "symmetry": false,
+     "repeat": 1,
+     "reverse": false,
+     "alternate": false,
+     "softness": 0.1,
+     "border_width": 0,
+     "border_color": "#ffffff",
+     "border_soft_in": 0,
+     "border_soft_out": 0
+    },
+    "composite": null
+   }
+  ]
+ ]
+}

@@ -34,6 +34,7 @@ transaction commune avec les projets — les références croisées sont vérifi
 L'analyse d'un volume tourne SUR LE NŒUD, dans un conteneur jetable de l'image média (python3,
 ffprobe, ffmpeg) : `script_templates/media_scan.py`.
 """
+import hashlib
 import io
 import json
 import logging
@@ -241,6 +242,12 @@ def _node(node_id):
     return db_get_node(int(node_id))
 
 
+def first_on_live_node(rows):
+    """First copy (row with node_id) on a node that exists and has an address. A removed node's
+    copies may still be listed: picked first, they failed a load or a farm job (2026-12-06)."""
+    return next((r for r in rows if (_node(r["node_id"]) or {}).get("host")), None)
+
+
 def _mount(node):
     return (node.get("media_mount") or "").strip() or _DEFAULT_MOUNT
 
@@ -393,10 +400,30 @@ def scan_node(node_id, probe_max=200):
     return summary
 
 
+def forget_removed_nodes(node_ids):
+    """Copies on a node that is no longer in the cluster become MISSING: still 'present', they were
+    counted and picked as the source of a copy — loading a media then failed with « nœud source ou cible
+    sans adresse » while another node held it (2026-12-06, dl360-1 removed with 81 copies). Shown in the
+    health report's missing copies, where they can be forgotten. Never on an empty node list."""
+    ids = {int(i) for i in node_ids}
+    if not ids:
+        return 0
+    c = db()
+    marks = ",".join("?" * len(ids))
+    n = c.execute("UPDATE media_files SET state='missing' WHERE share_id=0 AND state='present' AND node_id NOT IN (%s)" % marks,
+                  tuple(ids)).rowcount
+    if n:
+        c.commit()
+        log.info("media registry: %d copies on removed nodes marked missing", n)
+    return n
+
+
 def scan_all(probe_max=200):
     from .database import db_get_nodes
     out = []
-    for n in db_get_nodes():
+    nodes = db_get_nodes()
+    forget_removed_nodes([n["id"] for n in nodes])
+    for n in nodes:
         if not (n.get("media_image") or "").strip():
             continue
         try:
@@ -430,11 +457,9 @@ def start_periodic_scan():
             migrate_legacy_bins()        # reprise des anciens bins, puis retrait de leurs tables
         except Exception as e:                                             # noqa: BLE001
             log.warning("registre médias : reprise des anciens bins : %s", e)
+        from . import liveness
         while True:
-            try:
-                scan_all(probe_max=50)
-            except Exception as e:                                         # noqa: BLE001
-                log.warning("registre médias : analyse périodique : %s", e)
+            liveness.tick("media-scan", scan_all, probe_max=50, log=log)
             try:                         # planches manquantes (si `media_proxy_auto`), basse priorité
                 from . import media_storyboard as _sbm
                 _sbm.auto_tick()
@@ -1014,9 +1039,9 @@ def copy_asset(aid, dest_node_id, dest_rel=None, progress=None, version=None):
     # « Charger » un média rangé hors du dossier du projet (Z8, 2026-10-28 : « aucune copie complète sur un
     # autre nœud », alors que le fichier était là).
     local = bool(have)
-    src = have or c.execute("""SELECT node_id, path, mtime, size FROM media_files WHERE asset_id=? AND state='present' AND share_id=0
-                       AND growing=0 AND kind='main' AND version=? AND node_id!=? ORDER BY node_id LIMIT 1""",
-                    (aid, version, int(dest_node_id))).fetchone()
+    src = have or first_on_live_node(c.execute("""SELECT node_id, path, mtime, size FROM media_files WHERE asset_id=? AND state='present'
+                       AND share_id=0 AND growing=0 AND kind='main' AND version=? AND node_id!=? ORDER BY node_id""",
+                    (aid, version, int(dest_node_id))).fetchall())
     if not src:
         raise RuntimeError("aucune copie complète sur un autre nœud" +
                            ("" if version == ORIGINAL else " (version %s)" % version))
@@ -2816,9 +2841,15 @@ def change_stamp():
         "SELECT (SELECT count(*) || '.' || coalesce(max(updated_at), '') FROM media_assets),"
         " (SELECT count(*) || '.' || coalesce(max(seen_at), '') || '.' || coalesce(sum(growing), 0) FROM media_files WHERE state = 'present'),"
         " (SELECT count(*) || '.' || coalesce(sum(position), 0) FROM media_bin_items),"
-        " (SELECT count(*) FROM project_media),"
-        " (SELECT count(*) FROM media_bins)").fetchone()
-    return "|".join(str(x) for x in r)
+        " (SELECT count(*) FROM project_media)").fetchone()
+    # Bins: their tree, names and queries — a rename or a move counts, not only a new bin (2026-12-06).
+    bins = db().execute("SELECT group_concat(id || ':' || coalesce(parent_id, '') || ':' || coalesce(position, 0) || ':' || name"
+                        " || ':' || coalesce(query_json, ''), '/') FROM (SELECT * FROM media_bins ORDER BY id)").fetchone()[0] or ""
+    try:                                   # shares with the user (« Partagés avec moi »); table made on first use
+        sh = db().execute("SELECT count(*) || '.' || coalesce(max(updated_at), '') || '.' || coalesce(max(id), 0) FROM media_shares").fetchone()[0]
+    except sqlite3.OperationalError:
+        sh = ""
+    return "|".join([str(x) for x in r] + [hashlib.blake2b(bins.encode(), digest_size=8).hexdigest(), sh])
 
 
 def keyword_values(limit=500, scope=None):

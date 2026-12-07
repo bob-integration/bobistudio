@@ -312,9 +312,12 @@ def pick_compute_node(prefer_id=None, deploy_type=None):
 
 
 # ─── Cycle de vie ────────────────────────────────────────────────────
-def creer_container_compute(node_id, deploy_type, hostname=None):
+def creer_container_compute(node_id, deploy_type, hostname=None, actor=None):
     """Alloue un vmid synthétique (unicité globale → topologie/câblage inchangés) et enregistre
-    une ligne backend='docker' rattachée au nœud. Pas de `docker run` ici (vient au deploy)."""
+    une ligne backend='docker' rattachée au nœud. Pas de `docker run` ici (vient au deploy).
+
+    `actor` : auteur du geste, résolu dans le fil de la REQUÊTE par la vue (la création est
+    dispatchée dans un thread) — cf. `ops_journal.record_lifecycle`."""
     node = db_get_node(node_id)
     if not node:
         db_add_alert("alert.deploy.compute.noeud_introuvable", "error", node_id=node_id,
@@ -354,6 +357,9 @@ def creer_container_compute(node_id, deploy_type, hostname=None):
     # (cf. `_lastAlertFor` dans static/scripts.js). Ne pas renommer ce paramètre sans migrer le JS.
     db_add_alert("alert.deploy.compute.cree", "info", vmid=vmid, node_id=node_id, kind="deploy",
                  params={"h": hostname, "vmid": vmid, "n": node["name"], "t": deploy_type})
+    from . import ops_journal
+    ops_journal.record_lifecycle("create", vmid, actor=actor, plugin_type=deploy_type,
+                                 node_id=node_id)
     return vmid
 
 
@@ -713,6 +719,31 @@ def ips_held_on_node(node, network):
     return held
 
 
+def ips_held_on_other_nodes(node):
+    """{ip: "docker name (node name)"} held by Docker on every OTHER node's container network.
+
+    On a site range the address space is shared by the whole cluster: an orphan another node still
+    runs keeps its IP on the LAN, and the database no longer counts it. Seen on 2026-12-06: a
+    container whose destroy could not be verified (node frozen) survived the node's reboot with its
+    IP, and a container created on another node got the same address. Nodes are read in parallel;
+    an unreachable one gives nothing (its IPs stay unknown, as before)."""
+    from concurrent.futures import ThreadPoolExecutor
+    others = [n for n in (db_get_nodes() or [])
+              if n.get("id") != (node or {}).get("id") and n.get("docker_network")]
+    if not others:
+        return {}
+
+    def _one(n):
+        return n, ips_held_on_node(n, n["docker_network"])
+
+    held = {}
+    with ThreadPoolExecutor(max_workers=min(8, len(others))) as ex:
+        for n, ips in ex.map(_one, others):
+            for ip, nm in ips.items():
+                held[ip] = "%s (%s)" % (nm or "?", n.get("name") or n.get("id"))
+    return held
+
+
 def _diagnose_container(host, name):
     """Diagnostic court quand le conteneur ne donne pas d'IP : état + code de sortie + fin des logs.
     Aide à distinguer crash au démarrage (image/agent) d'un échec d'IPAM macvlan."""
@@ -1045,7 +1076,9 @@ def deploy_compute(vmid, params=None, deploy_type=None, force=False):
     if network != "host" and allocations.centralized_ipam(node["id"]):
         alloc_ip = allocations.allocate_container_ip(
             vmid, node_id=node["id"],
-            held_on_node={ip: nm for ip, nm in ips_held_on_node(node, network).items() if nm != name})
+            held_on_node={ip: nm for ip, nm in ips_held_on_node(node, network).items() if nm != name},
+            held_elsewhere=(None if allocations.node_ip_bounds(node["id"])[2] == "interne"
+                            else ips_held_on_other_nodes(node)))
         if not alloc_ip:
             db_update_status(vmid, "stopped")
             return False
@@ -1584,9 +1617,10 @@ def deploy_compute(vmid, params=None, deploy_type=None, force=False):
     return True
 
 
-def start_compute(vmid):
+def start_compute(vmid, actor=None):
     """Le conteneur n'est pas --rm : `docker start` suffit (l'agent + le dernier script repartent).
-    S'il a disparu (rm), on redéploie depuis le deploy_config."""
+    S'il a disparu (rm), on redéploie depuis le deploy_config. `actor` : auteur du geste, passé au
+    redéploiement pour que sa ligne de journal porte le même auteur que le redémarrage."""
     c = db_get_container(vmid) or {}
     node = db_get_node(c.get("node_id"))
     name = c.get("docker_name") or _name(vmid)
@@ -1604,7 +1638,7 @@ def start_compute(vmid):
             dc = {}
         params = (dc.get("params") or {}) if isinstance(dc, dict) else {}
         from .deploy import deployer_script
-        return deployer_script(vmid, dc.get("type") or _type_of(c), params)
+        return deployer_script(vmid, dc.get("type") or _type_of(c), params, actor=actor)
     # R1 des ports : `docker start` relance le script rendu au DERNIER déploiement. Si un port a été
     # réaffecté depuis, ce script lit un flux périmé → on redéploie (le rendu relit le port).
     import json
@@ -1618,7 +1652,7 @@ def start_compute(vmid):
         from . import project_ports
         if project_ports.prepare_send(vmid, _t, _p) != _p:
             from .deploy import deployer_script
-            return deployer_script(vmid, _t, _p)
+            return deployer_script(vmid, _t, _p, actor=actor)
     from . import node_driver
     if node_driver.has_agent(node):
         # Through the agent's own start: from 0.32.8 it first creates the /dev/nvidia* nodes the
@@ -1677,7 +1711,7 @@ def image_courante_compute(vmid):
     return (out or "").strip() if rc == 0 else ""
 
 
-def recreer_compute(vmid, progress=None):
+def recreer_compute(vmid, progress=None, actor=None):
     """Recrée le conteneur SUR L'IMAGE COURANTE DU NŒUD, en gardant sa ligne en base.
 
     RAISON D'ÊTRE (2026-08-19) : un conteneur compute ne change JAMAIS d'image tout seul.
@@ -1714,7 +1748,7 @@ def recreer_compute(vmid, progress=None):
         return (False, "conteneur toujours présent après rm")
     _p("redéploiement sur l'image courante…")
     # `start_compute` voit « absent » et emprunte `deployer_script`, qui relit `nodes.<image>`.
-    ok = start_compute(vmid)
+    ok = start_compute(vmid, actor=actor)
     apres = image_courante_compute(vmid) if ok else ""
     if ok:
         msg = "%s recréé : %s → %s" % (name, avant or "?", apres or "?")
@@ -1724,6 +1758,9 @@ def recreer_compute(vmid, progress=None):
         msg = "%s : recréation ÉCHOUÉE (était sur %s)" % (name, avant or "?")
         db_add_alert("alert.deploy.compute.recree_echec", "error", vmid=vmid, node_id=node.get("id"),
                      kind="deploy", params={"h": name, "avant": avant or "?"})
+    from . import ops_journal
+    ops_journal.record_lifecycle("recreate", vmid, actor=actor, ok=bool(ok),
+                                 detail="%s -> %s" % (avant or "?", apres or "?"))
     return (ok, msg)
 
 

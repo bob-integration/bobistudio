@@ -290,7 +290,7 @@ def api_mtl_tx_pacing(vmid, slot):
     décalée de N µs après l'epoch (l'image part dès que les premières tranches sont prêtes ;
     TROFF déclaré dans le SDP, timestamp RTP inchangé → sync A/V préservée côté récepteur).
     Persiste dans deploy_config.tx_slots[slot] + pousse au contrôleur (push_tx_slots).
-    Notifie NMOS (le SDP du sender gagne/perd son a=troff)."""
+    Notifie NMOS (le SDP du sender gagne/perd son TROFF)."""
     import json as _json
     from ..database import db_get_container, db_update_deploy_config
     from .. import docker_driver

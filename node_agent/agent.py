@@ -26,7 +26,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.32.9"  # 0.32.9 : ce que l'agent retire de l'affectation des IRQ pour écarter un cœur partitionné est gardé sur disque (lié au démarrage) et rendu à la libération même après un redémarrage de l'agent — en mémoire seule, une mise à jour de l'agent laissait les IRQ rétrécies pour toujours ; 0.32.8 : un conteneur GPU redémarre après un reboot du nœud — ses nœuds /dev/nvidia* absents (nvidia-modeset n'apparaît qu'au premier usage) sont créés par nvidia-modprobe avant `docker start`, qui sinon refusait (« no such file ») : les 4 conteneurs GPU de dell-1 restaient arrêtés après un redémarrage ; 0.32.7 : une partition que le noyau refuse est rendue AUSSITÔT à `member` (puis retentée toutes les 5 min) au lieu de rester `invalid` — sur un DL360 Gen10 en 6.12.117, une partition laissée invalide puis réécrite par systemd a fait avertir le noyau (cpuset.c update_parent_effective_cpumask, partition_xcpus_del) et le nœud s'est figé à la destruction suivante ; la partition d'un conteneur est défaite AVANT son arrêt ou sa destruction ; 0.32.6 : un conteneur GPU reçoit AUSSI ses périphériques NVIDIA en `--device` — par `--gpus` seul, systemd les ignorait et les retirait au moindre daemon-reload ou set-property (NVML « Unknown Error » dans 7 conteneurs de dell-1) ; 0.32.5 : une partition trouvée invalide est repassée par `member` puis reposée (le noyau ne la revalide jamais seul : 9 sur 10 sont restées invalides 36 h sur dell-1) ; un voisin allégé de ses cœurs l'est AUSSI dans systemd (`set-property --runtime AllowedCPUs`), qui sinon réécrit son ancienne liste au prochain daemon-reload et invalide les partitions ; 0.32.4 : `machine.memory_qos` — ce que le processeur offre pour protéger la mémoire d'un cœur dédié (réservation de cache CAT, plafonnement MBA, mesure), en lecture seule ; 0.32.3 : sondage MCE du noyau (340 µs par cœur toutes les 5 min, seule cause des retards d'une console en 16/16) coupé quand le contrôleur le demande (`mce_off`) ET qu'un cœur est isolé, valeur d'origine gardée sur disque et rendue ; état dans `isolation.mce` ; 0.32.2 : interruptions de périphériques écartées des cœurs isolés (l'affectation est seulement RÉTRÉCIE, rendue à la libération ; les IRQ gérées par le noyau sont signalées dans `isolation.irq_unmovable`) ; 0.32.1 : les cœurs réservés qu'aucun conteneur n'utilise (jumeau HT d'une console) sont gardés dans une partition vide `system.slice/bobi-reserved` — un jumeau chargé ralentissait la console de 63 à 100 % ; 0.32.0 : cœurs dédiés ISOLÉS par le noyau — partition cpuset (cgroup v2) par conteneur dédié, poussée par le contrôleur (/v1/host/isolation, `isolation` dans /v1/health) ; plus rien d'autre ne peut s'y poser, conteneur jetable et udev compris ; 0.31.1 : cœurs de service étendus à docker.service et containerd.service (runc lancé par dockerd et les shims tombait sur les cœurs dédiés) ; version de Docker relue toutes les 10 min au lieu de chaque relevé (chaque `docker version` faisait lancer `runc --version` à dockerd) ; 0.31.0 : chien de garde — sonde par `nsenter -n` (espace réseau seul) au lieu de `docker exec`, qui faisait tourner runc sur les cœurs du conteneur ; cœurs de service (/v1/host/housekeeping, `housekeeping` dans /v1/health) — l'agent et tout ce qu'il lance restent hors des cœurs dédiés ; 0.30.2 : `machine` dans /v1/health et /v1/capabilities — modèle du serveur (DMI), cœurs physiques, sockets, noms des GPU (fiche de nœud) ; 0.30.1 : l'inventaire des cartes ignore les interfaces posées par l'orchestrateur (`bobi-*`) — ce n'est pas du matériel du nœud ; 0.30.0 : réseau des conteneurs au CHOIX — publication de ports (`ports` dans la spec de conteneur → -p, refus d'une entrée mal formée), /v1/host/networks/ensure prend `driver` (macvlan « réseau du site » | bridge « réseau interne », nom de pont hôte stable, 409 si le réseau existe sous un autre pilote) et l'inventaire ne filtre plus par pilote (exclusion des réseaux intégrés) ; 0.29.2 : disques — refus porteurs du disque (série RÉELLE au journal, plus la série saisie), fstab d'avant Bobi gardé une fois pour toutes (.bobi-orig) ; 0.29.1 : formatage — UUID relu après mkfs (settle, relectures, blkid -p) au lieu d'abandonner ; 0.29.0 : disques locaux (/v1/host/disks, plan/execute) ; 0.28.0 : pilotes hôte — job long + journal + action en attente (redémarrage / arrêt complet) génériques (/v1/host/drivers/*, /v1/host/poweroff), 1er kind : nvidia ; 0.27.0 : port de transfert — plage FERMÉE `bytes=a-b` (206 exact, 416), connexions gardées ouvertes (keep-alive, inactivité bornée) ; 0.26.0 : envoi PAR MORCEAUX reprenable (décalage, état, finalisation, abandon, espace libre vérifié) ; 0.25.0 : dépôt d'un fichier par le contrôleur (import d'un projet avec ses médias) ; 0.24.0 : transfert de fichiers nœud → nœud (port 9101, lecture seule, autorisation signée) ; 0.23.0 : seul un CONTRÔLEUR pilote (rôle du cert client vérifié, plus seulement la chaîne) ; 0.22.0 : mounts[].options (ro, rslave…) — partages réseau vus par les conteneurs média
+VERSION = "0.32.10"  # 0.32.10 : `machine.cards` — cartes de signal présentes sur le bus PCI (SDI Blackmagic/AJA, E810 du moteur 2110, ConnectX RDMA), lues dans sysfs, et `machine.decklink` — modèles DeckLink quand Desktop Video est installé (vue d'ensemble des nœuds) ; 0.32.9 : ce que l'agent retire de l'affectation des IRQ pour écarter un cœur partitionné est gardé sur disque (lié au démarrage) et rendu à la libération même après un redémarrage de l'agent — en mémoire seule, une mise à jour de l'agent laissait les IRQ rétrécies pour toujours ; 0.32.8 : un conteneur GPU redémarre après un reboot du nœud — ses nœuds /dev/nvidia* absents (nvidia-modeset n'apparaît qu'au premier usage) sont créés par nvidia-modprobe avant `docker start`, qui sinon refusait (« no such file ») : les 4 conteneurs GPU de dell-1 restaient arrêtés après un redémarrage ; 0.32.7 : une partition que le noyau refuse est rendue AUSSITÔT à `member` (puis retentée toutes les 5 min) au lieu de rester `invalid` — sur un DL360 Gen10 en 6.12.117, une partition laissée invalide puis réécrite par systemd a fait avertir le noyau (cpuset.c update_parent_effective_cpumask, partition_xcpus_del) et le nœud s'est figé à la destruction suivante ; la partition d'un conteneur est défaite AVANT son arrêt ou sa destruction ; 0.32.6 : un conteneur GPU reçoit AUSSI ses périphériques NVIDIA en `--device` — par `--gpus` seul, systemd les ignorait et les retirait au moindre daemon-reload ou set-property (NVML « Unknown Error » dans 7 conteneurs de dell-1) ; 0.32.5 : une partition trouvée invalide est repassée par `member` puis reposée (le noyau ne la revalide jamais seul : 9 sur 10 sont restées invalides 36 h sur dell-1) ; un voisin allégé de ses cœurs l'est AUSSI dans systemd (`set-property --runtime AllowedCPUs`), qui sinon réécrit son ancienne liste au prochain daemon-reload et invalide les partitions ; 0.32.4 : `machine.memory_qos` — ce que le processeur offre pour protéger la mémoire d'un cœur dédié (réservation de cache CAT, plafonnement MBA, mesure), en lecture seule ; 0.32.3 : sondage MCE du noyau (340 µs par cœur toutes les 5 min, seule cause des retards d'une console en 16/16) coupé quand le contrôleur le demande (`mce_off`) ET qu'un cœur est isolé, valeur d'origine gardée sur disque et rendue ; état dans `isolation.mce` ; 0.32.2 : interruptions de périphériques écartées des cœurs isolés (l'affectation est seulement RÉTRÉCIE, rendue à la libération ; les IRQ gérées par le noyau sont signalées dans `isolation.irq_unmovable`) ; 0.32.1 : les cœurs réservés qu'aucun conteneur n'utilise (jumeau HT d'une console) sont gardés dans une partition vide `system.slice/bobi-reserved` — un jumeau chargé ralentissait la console de 63 à 100 % ; 0.32.0 : cœurs dédiés ISOLÉS par le noyau — partition cpuset (cgroup v2) par conteneur dédié, poussée par le contrôleur (/v1/host/isolation, `isolation` dans /v1/health) ; plus rien d'autre ne peut s'y poser, conteneur jetable et udev compris ; 0.31.1 : cœurs de service étendus à docker.service et containerd.service (runc lancé par dockerd et les shims tombait sur les cœurs dédiés) ; version de Docker relue toutes les 10 min au lieu de chaque relevé (chaque `docker version` faisait lancer `runc --version` à dockerd) ; 0.31.0 : chien de garde — sonde par `nsenter -n` (espace réseau seul) au lieu de `docker exec`, qui faisait tourner runc sur les cœurs du conteneur ; cœurs de service (/v1/host/housekeeping, `housekeeping` dans /v1/health) — l'agent et tout ce qu'il lance restent hors des cœurs dédiés ; 0.30.2 : `machine` dans /v1/health et /v1/capabilities — modèle du serveur (DMI), cœurs physiques, sockets, noms des GPU (fiche de nœud) ; 0.30.1 : l'inventaire des cartes ignore les interfaces posées par l'orchestrateur (`bobi-*`) — ce n'est pas du matériel du nœud ; 0.30.0 : réseau des conteneurs au CHOIX — publication de ports (`ports` dans la spec de conteneur → -p, refus d'une entrée mal formée), /v1/host/networks/ensure prend `driver` (macvlan « réseau du site » | bridge « réseau interne », nom de pont hôte stable, 409 si le réseau existe sous un autre pilote) et l'inventaire ne filtre plus par pilote (exclusion des réseaux intégrés) ; 0.29.2 : disques — refus porteurs du disque (série RÉELLE au journal, plus la série saisie), fstab d'avant Bobi gardé une fois pour toutes (.bobi-orig) ; 0.29.1 : formatage — UUID relu après mkfs (settle, relectures, blkid -p) au lieu d'abandonner ; 0.29.0 : disques locaux (/v1/host/disks, plan/execute) ; 0.28.0 : pilotes hôte — job long + journal + action en attente (redémarrage / arrêt complet) génériques (/v1/host/drivers/*, /v1/host/poweroff), 1er kind : nvidia ; 0.27.0 : port de transfert — plage FERMÉE `bytes=a-b` (206 exact, 416), connexions gardées ouvertes (keep-alive, inactivité bornée) ; 0.26.0 : envoi PAR MORCEAUX reprenable (décalage, état, finalisation, abandon, espace libre vérifié) ; 0.25.0 : dépôt d'un fichier par le contrôleur (import d'un projet avec ses médias) ; 0.24.0 : transfert de fichiers nœud → nœud (port 9101, lecture seule, autorisation signée) ; 0.23.0 : seul un CONTRÔLEUR pilote (rôle du cert client vérifié, plus seulement la chaîne) ; 0.22.0 : mounts[].options (ro, rslave…) — partages réseau vus par les conteneurs média
 # 0.21.0 : chien de garde — sonde par docker exec (macvlan isole l hote)
 #                     ciblé sur le bon domaine/uds, et remontée de gm.ClockClass / utcOffsetValid
 # 0.18.0 : /v1/host/clock — les horloges du nœud en 2 appels système, estampillé
@@ -1313,6 +1313,60 @@ def _memory_qos(cpuinfo="/proc/cpuinfo", filesystems="/proc/filesystems"):
     return doc
 
 
+# Signal cards on the PCI bus (0.32.10, overview of Réglages → Nœuds & Matériel): what carries the
+# picture in or out of this machine — SDI capture/playout cards and ST 2110 / RDMA network cards.
+# Read from sysfs, never `lspci` (pciutils is absent from a minimal node). The agent reports IDs;
+# the controller names them (its table can grow without an agent update). One entry per physical
+# card: the functions of a multi-port card (…:00.0, …:00.1) are one card.
+SYS_PCI = os.environ.get("BOBI_SYS_PCI", "/sys/bus/pci/devices")
+_SIGNAL_VENDORS = {"0xbdbd": "sdi", "0xf1d0": "sdi", "0x15b3": "rdma"}      # Blackmagic, AJA, NVIDIA/Mellanox
+_E810_DEVICES = {"0x1591", "0x1592", "0x1593", "0x1599", "0x159b"}          # Intel E810 (ST 2110 engine)
+
+
+def _signal_cards(root=None):
+    root = root or SYS_PCI
+    cards = {}
+    try:
+        slots = sorted(os.listdir(root))
+    except OSError:
+        return []
+    for slot in slots:
+        base = os.path.join(root, slot)
+        vendor, device = _cg_read(base + "/vendor"), _cg_read(base + "/device")
+        kind = _SIGNAL_VENDORS.get(vendor)
+        if vendor == "0x8086" and device in _E810_DEVICES:
+            kind = "nic2110"
+        if not kind:
+            continue
+        key = slot.rsplit(".", 1)[0]
+        c = cards.setdefault(key, {"pci": key, "kind": kind, "vendor": vendor, "device": device,
+                                   "subsystem": _cg_read(base + "/subsystem_device"), "driver": None, "ports": []})
+        try:
+            c["driver"] = c["driver"] or os.path.basename(os.readlink(base + "/driver"))
+        except OSError:
+            pass
+        try:
+            c["ports"] += sorted(os.listdir(base + "/net"))
+        except OSError:
+            pass
+    return list(cards.values())
+
+
+# DeckLink models: only the Desktop Video tool knows them, and only once the driver is installed
+# (`None` then means « not known », never « no card »). Same output as host_drivers/blackmagic.py.
+_DECKLINK_LINE = re.compile(r"^\s*\*\s+(.+?)\s+\(([A-Za-z0-9]+)\)\s*$")
+
+
+def _decklink_models():
+    if not shutil.which("DesktopVideoUpdateTool"):
+        return None
+    rc, out, _ = run(["DesktopVideoUpdateTool", "--list"], timeout=15)
+    if rc != 0:
+        return None
+    return [{"model": m.group(1).strip(), "id": m.group(2)}
+            for m in (_DECKLINK_LINE.match(l) for l in (out or "").splitlines()) if m]
+
+
 def _machine():
     now = time.time()
     if _MACHINE["doc"] is not None and now - _MACHINE["ts"] < MACHINE_TTL_S:
@@ -1320,7 +1374,10 @@ def _machine():
     cores, sockets = _cpu_topology()
     doc = {"vendor": _dmi("sys_vendor"), "product": _dmi("product_name"),
            "cpu_model": _cpu_model(), "cores": cores, "threads": os.cpu_count(), "sockets": sockets,
-           "gpus": [g["name"] for g in _gpus()], "memory_qos": _memory_qos()}
+           "gpus": [g["name"] for g in _gpus()], "memory_qos": _memory_qos(),
+           "cards": _signal_cards()}
+    if any(c["kind"] == "sdi" and c["vendor"] == "0xbdbd" for c in doc["cards"]):
+        doc["decklink"] = _decklink_models()
     _MACHINE.update(ts=now, doc=doc)
     return doc
 

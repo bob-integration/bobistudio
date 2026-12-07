@@ -531,7 +531,13 @@ def expected_digest(tag):
     return (published().get(tag) or {}).get("digest")
 
 
-def _record(tag, digest, size, manifest=None, platforms=None):
+def published_config(tag):
+    """Config digest (the image ID) of what was published for `tag`, or None (record from before
+    2026-12-05, or never published)."""
+    return (published().get(tag) or {}).get("config")
+
+
+def _record(tag, digest, size, manifest=None, platforms=None, config=None):
     import time
     from . import settings
     d = dict(published())
@@ -540,6 +546,8 @@ def _record(tag, digest, size, manifest=None, platforms=None):
         d[tag]["manifest"] = manifest
     if platforms:
         d[tag]["platforms"] = list(platforms)
+    if config:
+        d[tag]["config"] = config
     settings.set(PUBLISHED_KEY, d)
 
 
@@ -604,7 +612,7 @@ def publish_tar(tag, tar_path, progress=None):
         repo, ref = op.split_ref(tag)
         digest = op.push(img, local_url(v), repo, ref, session(), progress)
         _record(tag, digest, need, manifest=img["manifest_digest"],
-                platforms=[op.platform_name(img["platform"])])
+                platforms=[op.platform_name(img["platform"])], config=img["config_digest"])
         _push_standby(img, repo, ref, v)
         return True, digest
     except Exception as e:

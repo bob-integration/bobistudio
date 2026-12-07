@@ -343,6 +343,48 @@ def _media_ifaces(node):
     return rows
 
 
+def _engine_ptp_domain(node):
+    """PTP domain the engine's internal PTP must listen to, as a string for the PTP_DOMAIN variable
+    (read by libmtl, cf. plugins/2110_io/docker/patch_ptp_domain_utc.py).
+
+    Until 2026-11-11 libmtl had no domain filter: it adopted the domain of whatever Sync arrived,
+    and with no BMCA the FIRST Announce heard became the master. Source here: `ptp_domain` of the
+    media2110 interfaces, primary first, then the `ptp_domain` setting (127, ST 2059-2). Both ports
+    of a 2022-7 pair are ONE PTP clock, hence one domain: if they disagree the primary wins, and it
+    is logged. "" when nothing usable is found: libmtl then keeps its historical behaviour."""
+    from .database import db_get_node_interfaces
+    prim = ((node or {}).get("mtl_iface") or "").strip()
+    nid = (node or {}).get("id")
+    doms = []
+    if nid is not None:
+        for r in db_get_node_interfaces(nid):
+            if r.get("role") != "media2110" or r.get("ptp_domain") in (None, ""):
+                continue
+            try:
+                doms.append(((r.get("ifname") or "").strip() != prim, int(r["ptp_domain"])))
+            except (TypeError, ValueError):
+                continue
+    doms.sort()
+    if len({d for _, d in doms}) > 1:
+        log.warning("node %s: media ports declare different PTP domains %s — one PTP clock, "
+                    "keeping the primary's (%d)", nid, sorted({d for _, d in doms}), doms[0][1])
+    dom = doms[0][1] if doms else settings.setting_for("ptp_domain", nid)
+    try:
+        dom = int(dom)
+    except (TypeError, ValueError):
+        return ""
+    return str(dom) if 0 <= dom <= 255 else ""
+
+
+def _engine_ptp_bmca(node):
+    """BMCA mode of the engine's internal PTP, for the PTP_BMCA variable (read by libmtl, cf.
+    plugins/2110_io/docker/patch_ptp_bmca_active.py): "active" only when the `ptp_bmca` setting
+    (per-node override first) says so, "shadow" otherwise — an unknown value never hands the clock
+    to the BMCA."""
+    v = str(settings.setting_for("ptp_bmca", (node or {}).get("id")) or "").strip().lower()
+    return "active" if v == "active" else "shadow"
+
+
 def _sriov_node(node):
     """True si ≥1 interface media2110 du nœud est en mode SR-IOV (pmd='sriov'). Sert à plafonner le
     budget de files au format VF (8 leaves iavf) au lieu de celui de la PF (cf. SRIOV_VF_QUEUES)."""
@@ -734,10 +776,13 @@ def _is_probe_type(type_):
     return bool(dd.get("probe_mode")) or dd.get("controller_port_base") is not None
 
 
-def creer_container_docker(node_id, hostname=None, deploy_type="2110_io"):
+def creer_container_docker(node_id, hostname=None, deploy_type="2110_io", actor=None):
     """Alloue un vmid synthétique (unicité globale → NMOS/PK/topologie inchangés) et
     enregistre une ligne backend='docker' rattachée au nœud. Pas de docker run ici
-    (équivalent du clone LXC : l'exécution vient au deploy)."""
+    (équivalent du clone LXC : l'exécution vient au deploy).
+
+    `actor` : auteur du geste, résolu dans le fil de la REQUÊTE par la vue (la création est
+    dispatchée dans un thread) — cf. `ops_journal.record_lifecycle`."""
     node = db_get_node(node_id)
     if not node:
         db_add_alert("alert.docker.noeud_introuvable", "error",
@@ -787,6 +832,9 @@ def creer_container_docker(node_id, hostname=None, deploy_type="2110_io"):
     db_add_alert("alert.docker.cree", "info",
                  vmid=vmid, node_id=node_id, kind="deploy",
                  params={"h": hostname, "vmid": vmid, "n": node["name"]})
+    from . import ops_journal
+    ops_journal.record_lifecycle("create", vmid, actor=actor, plugin_type=deploy_type,
+                                 node_id=node_id)
     return vmid
 
 
@@ -1826,6 +1874,13 @@ def _build_run_cmd(vmid, node, params):
         # Router Alert (0.39.12) + rte_flow PTP→queue CNI (0.39.13) ; set_mc_addr_list (essayé) n'admet
         # pas non plus. Sans objet en AF_XDP (le noyau programme le filtre mcast) → posé QUE sur PF dpdk.
         env.setdefault("NIC_PROMISCUOUS", "1")
+        # + PTP_DOMAIN : seul le domaine configuré atteint le PTP interne de libmtl, filtré AVANT le
+        # choix du maître (patch_ptp_domain_utc.py). Sans lui, libmtl adoptait le domaine du premier
+        # Sync venu. Posé ICI seulement : en AF_XDP le PTP est fait par ptp4l (noyau), la variable
+        # n'y a pas de sens, et la commande de ces moteurs reste octet-identique.
+        env.setdefault("PTP_DOMAIN", _engine_ptp_domain(node))
+        # + PTP_BMCA: "shadow" (default) or "active", same placement and reason as PTP_DOMAIN.
+        env.setdefault("PTP_BMCA", _engine_ptp_bmca(node))
     # ── Lot de synchronisation RDMA (`maxSyncBatchSizeHint`), MÊME réglage et MÊME variable que les
     # conteneurs compute (`docker_compute`) : c'est une option de FLUX posée à la création, et le
     # moteur crée des flux par DEUX chemins qui la lisent tous les deux — `mtl_rx.c:sync_batch_opts`

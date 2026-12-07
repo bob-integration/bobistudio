@@ -30,8 +30,10 @@ import os
 import re
 import shutil
 import time
+import threading
 
 from . import version as _v
+from . import remote_cmd as _rc
 
 log = logging.getLogger(__name__)
 
@@ -369,12 +371,12 @@ def _manifests_fingerprint():
     return fp
 
 
-def rescan_if_changed():
+def rescan_if_changed(force=False):
     """Re-scanne le registre si un manifeste a changé/apparu/disparu depuis le dernier scan.
     Appelée sur le chemin de DÉPLOIEMENT (render_script/resolved_version) — jamais dans une boucle
-    chaude. Throttlée à 1 Hz : ~17 stat() au pire, coût négligeable devant un déploiement."""
+    chaude. Throttlée à 1 Hz (`force` passe outre) : un stat() par plugin."""
     now = time.time()
-    if now - _FP_LAST_CHECK[0] < _FP_MIN_INTERVAL_S:
+    if not force and now - _FP_LAST_CHECK[0] < _FP_MIN_INTERVAL_S:
         return False
     _FP_LAST_CHECK[0] = now
     fp = _manifests_fingerprint()
@@ -387,6 +389,35 @@ def rescan_if_changed():
     log.info("plugins: manifeste(s) modifié(s) sur disque → registre rescanné%s",
              (" (" + ", ".join(bumps) + ")") if bumps else "")
     return True
+
+
+_rescan_bg_lock = threading.Lock()
+_rescan_bg = {"thread": None}
+
+
+def rescan_in_background():
+    """`rescan_if_changed` for a HOT path (the plugin proxy): the check runs in a background
+    thread and the caller never waits for it.
+
+    Done inline, the check cost one stat() per plugin (~70) once a second, each one releasing and
+    re-taking the GIL. With the orchestrator busy, every re-take can wait up to the switch interval
+    (5 ms): a mixer command sent after a pause took 100-340 ms instead of 12 (measured 2026-12-05,
+    command every 1.5 s, so nearly every one paid the check)."""
+    if time.time() - _FP_LAST_CHECK[0] < _FP_MIN_INTERVAL_S:
+        return
+    with _rescan_bg_lock:
+        th = _rescan_bg["thread"]
+        if th is not None and th.is_alive():
+            return
+
+        def _run():
+            try:
+                rescan_if_changed()
+            except Exception:                                               # noqa: BLE001
+                log.exception("plugins: background rescan failed")
+        th = threading.Thread(target=_run, name="plugins-rescan", daemon=True)
+        _rescan_bg["thread"] = th
+    th.start()
 
 
 def _disabled():
@@ -605,6 +636,23 @@ def monitoring_panels():
     return out
 
 
+def _version_dir(tdir, version):
+    """`<tdir>/versions/<version>`. `version` becomes a directory name, and it comes from a
+    package manifest, a request or a stored configuration: anything that is not a plain version
+    string is refused (ValueError), never joined."""
+    if _rc.safe_version(version) is None:
+        raise ValueError("version invalide\u00a0: %.40r (lettres, chiffres, . _ + -)" % (version,))
+    return os.path.join(tdir, "versions", version)
+
+
+def _version_file(tdir, version, name):
+    """Path of `name` inside an archived version, or None when `version` cannot name one."""
+    try:
+        return os.path.join(_version_dir(tdir, version), name)
+    except ValueError:
+        return None
+
+
 def versions(type_):
     """Versions disponibles d'un plugin, de la plus récente à la plus ancienne :
     la version COURANTE (manifest.version, dossier plat) + les versions ARCHIVÉES sous
@@ -617,7 +665,7 @@ def versions(type_):
     vdir = os.path.join(m["_dir"], "versions")
     if os.path.isdir(vdir):
         archived = [d for d in os.listdir(vdir)
-                    if os.path.isfile(os.path.join(vdir, d, "script.py"))]
+                    if _rc.safe_version(d) and os.path.isfile(os.path.join(vdir, d, "script.py"))]
         # tri décroissant « façon version » (numérique par segment, fallback lexical)
         def _key(v):
             try:
@@ -647,7 +695,7 @@ def _meta_path(type_, version=None):
         return None
     if not version or version == m.get("version"):
         return os.path.join(m["_dir"], "meta.json")
-    return os.path.join(m["_dir"], "versions", version, "meta.json")
+    return _version_file(m["_dir"], version, "meta.json")
 
 
 def _coerce_meta_list(v):
@@ -854,8 +902,8 @@ def version_core_min(type_, version):
         return None
     if version == m.get("version") or not version:
         return _v.core_min_de(m)
-    mp = os.path.join(m["_dir"], "versions", version, "plugin.json")
-    if not os.path.isfile(mp):
+    mp = _version_file(m["_dir"], version, "plugin.json")
+    if not (mp and os.path.isfile(mp)):
         return None
     try:
         with open(mp, encoding="utf-8") as f:
@@ -916,8 +964,8 @@ def _script_path(type_, version=None):
         return None
     if not version or version == m.get("version"):
         return os.path.join(m["_dir"], m["script_template"])
-    cand = os.path.join(m["_dir"], "versions", version, "script.py")
-    return cand if os.path.isfile(cand) else None
+    cand = _version_file(m["_dir"], version, "script.py")
+    return cand if cand and os.path.isfile(cand) else None
 
 
 # ── Reconstitution d'une version depuis l'historique git (N7.7, 2026-10-31) ─────────────────
@@ -1011,7 +1059,10 @@ def ensure_version(type_, version):
     if version == m.get("version"):
         return True
     tdir = m["_dir"]
-    dest = os.path.join(tdir, "versions", version)
+    try:
+        dest = _version_dir(tdir, version)
+    except ValueError:
+        return False
     if os.path.isdir(dest):
         # Déjà archivée : c'est exactement ce que `versions()` appelle une version disponible,
         # donc pas de second test par-dessus — une condition qu'aucune mutation ne distingue est
@@ -1095,8 +1146,9 @@ def render_script(type_, params, hostname, version=None):
 
 
 # Audio grain on the MXL bus (core setting `mxl_audio_grain_us`, Réglages → MXL). Values a script may
-# receive; finer ones (2110-30 packet times: 125, 250, 333 µs) join once measured end to end.
-AUDIO_GRAINS_US = (1000,)
+# receive. 250 and 125 µs (2110-30 packet times) added 2026-12-06: the 2110 engine now writes one packet
+# at a time and announces it, and reads its MXL sources with a delay sized on the announced grain.
+AUDIO_GRAINS_US = (1000, 250, 125)
 
 
 def audio_grain_us(override=None):
@@ -1198,7 +1250,7 @@ def ui_asset_path(type_, key, version=None):
     if not rel:
         return None
     base = os.path.realpath(m["_dir"])
-    if version:
+    if version and _rc.safe_version(version):
         vpath = os.path.realpath(os.path.join(base, "versions", version, rel))
         if vpath.startswith(base + os.sep) and os.path.isfile(vpath):
             return vpath
@@ -1206,6 +1258,40 @@ def ui_asset_path(type_, key, version=None):
     if not (path == base or path.startswith(base + os.sep)):
         return None
     return path if os.path.isfile(path) else None
+
+
+
+# ─── Settings tab declared by a plugin (`ui.settings_tab`) ───────────────────
+# A service always has its tab: services are all present. A plugin varies from one instance to
+# the next, so its tab exists only while it is installed AND enabled: an absent plugin must not
+# leave an empty tab behind (the dead end already seen on the installer's last screen).
+# Every plugin tab sits in the Settings group « Plugins »: the plugin does not choose.
+
+
+def settings_tabs():
+    """[{type, nav_tab, label, path}] for the enabled plugins that declare a Settings tab.
+    The template is the plugin's CURRENT version, and stays inside its directory (`ui_asset_path`)."""
+    out = []
+    for type_ in sorted(REGISTRY):
+        ui = REGISTRY[type_].get("ui") or {}
+        if not ui.get("settings_tab") or is_disabled(type_):
+            continue
+        path = ui_asset_path(type_, "settings_tab")
+        if not path:
+            log.warning("plugin %s: ui.settings_tab %r not found in the plugin directory",
+                        type_, ui.get("settings_tab"))
+            continue
+        out.append({"type": type_,
+                    "nav_tab": "plugin_" + re.sub(r"[^A-Za-z0-9_]", "_", type_),
+                    "label": libelle_type(type_),
+                    "path": path})
+    return out
+
+
+def startup_splash_users():
+    """Labels of the enabled plugins that show the cluster's startup splash (`startup_splash`)."""
+    return [libelle_type(t) for t in sorted(REGISTRY)
+            if REGISTRY[t].get("startup_splash") and not is_disabled(t)]
 
 
 def wants_media_volume(type_):
@@ -1281,9 +1367,9 @@ def image_min(type_, version=None):
     m = REGISTRY.get(type_) or {}
     man = m
     if version and version != m.get("version") and m.get("_dir"):
-        mp = os.path.join(m["_dir"], "versions", version, "plugin.json")
+        mp = _version_file(m["_dir"], version, "plugin.json")
         try:
-            with open(mp, encoding="utf-8") as f:
+            with open(mp or "", encoding="utf-8") as f:
                 man = json.load(f) or {}
         except (ValueError, OSError):
             man = {}
@@ -2381,6 +2467,9 @@ def validate_package(d):
                     "controle IGNORE", _cmin, _v.VERSION)
     if not _SAFE_TYPE.match(str(man.get("type", ""))):
         return None, "type invalide (autorisé : lettres, chiffres, _ et -)"
+    # The version names a directory (`versions/<version>/`): same strictness as the type.
+    if _rc.safe_version(man.get("version")) is None:
+        return None, "version invalide (autorisé\u00a0: lettres, chiffres, . _ + -\u00a0; sans « .. »)"
     sp = os.path.join(d, man["script_template"])
     if not os.path.isfile(sp):
         return None, f"script {man['script_template']} manquant"
@@ -2436,7 +2525,7 @@ def export_version_dir(type_, version):
         return None, None
     if version == m.get("version"):
         return m["_dir"], version
-    return os.path.join(m["_dir"], "versions", version), version
+    return _version_dir(m["_dir"], version), version
 
 
 def stamp_imported_at(src_dir):
@@ -2496,7 +2585,7 @@ def _archive_current(tdir, cur_ver):
     """Archive les fichiers plats courants vers versions/<cur_ver>/ (no-op si déjà présent)."""
     if not cur_ver:
         return
-    dest = os.path.join(tdir, "versions", cur_ver)
+    dest = _version_dir(tdir, cur_ver)
     if os.path.isdir(dest):
         return
     _copy_into(tdir, dest, _flat_names(tdir))
@@ -2509,7 +2598,9 @@ def _merge_versions(src_dir, tdir):
         return
     for v in os.listdir(vsrc):
         s = os.path.join(vsrc, v)
-        d = os.path.join(tdir, "versions", v)
+        if _rc.safe_version(v) is None:
+            continue
+        d = _version_dir(tdir, v)
         if os.path.isdir(s) and not os.path.isdir(d):
             shutil.copytree(s, d)
 
@@ -2532,7 +2623,7 @@ def install_package(src_dir, *, activate):
         _copy_into(src_dir, tdir, _flat_names(src_dir))
         _merge_versions(src_dir, tdir)
     else:
-        dest = os.path.join(tdir, "versions", ver)
+        dest = _version_dir(tdir, ver)
         if os.path.isdir(dest):
             shutil.rmtree(dest)
         _copy_into(src_dir, dest, _flat_names(src_dir))
@@ -2551,7 +2642,7 @@ def activate_version(type_, version):
     tdir, cur = m["_dir"], m.get("version")
     if version == cur:
         return {"type": type_, "version": version}
-    vdir = os.path.join(tdir, "versions", version)
+    vdir = _version_dir(tdir, version)
     if not os.path.isdir(vdir):
         raise ValueError(f"version {version} introuvable")
     # Same rule as installation (`validate_package`): after a core rollback an archived version

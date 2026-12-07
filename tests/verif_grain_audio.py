@@ -90,7 +90,7 @@ types = sorted(plugins.REGISTRY)[:5] + ["tone_gen", "audio_console"]
 cfgs = {t: plugins.render_config(t, {}) for t in types if t in plugins.REGISTRY}
 verifie(cfgs and all(c.get("mxl_audio_grain_us") == 1000 for c in cfgs.values()),
         "2b. ★ TOUT type reçoit la valeur effective dans CONFIG", {t: c.get("mxl_audio_grain_us") for t, c in cfgs.items()})
-reglages["mxl_audio_grain_us"] = 125
+reglages["mxl_audio_grain_us"] = 333
 verifie(plugins.render_config("tone_gen", {}).get("mxl_audio_grain_us") == 1000,
         "2c. ★ une valeur que l'interface ne propose pas ne part pas vers les scripts")
 reglages.clear()
@@ -102,12 +102,16 @@ verifie(p == {"audio_grain_us": 1000}, "2d. résolu au rendu : rien n'est figé 
 print("── 3. interface et aide ────────────────────────────────────────────────────────")
 HTML = open(os.path.join(RACINE, "templates", "settings.html"), encoding="utf-8").read()
 m = re.search(r'<select id="s_mxl_audio_grain_us".*?</select>', HTML, re.S)
-verifie(bool(m) and re.findall(r'<option value="(\d+)"', m.group(0)) == ["1000"],
-        "3a. Réglages → MXL : 1 ms est la seule valeur proposée")
+verifie(bool(m) and re.findall(r'<option value="(\d+)"', m.group(0)) == [str(v) for v in plugins.AUDIO_GRAINS_US],
+        "3a. Réglages → MXL : exactement les valeurs que le cœur accepte (1 ms, 250 µs, 125 µs)")
+reglages["mxl_audio_grain_us"] = 125
+verifie(plugins.render_config("tone_gen", {}).get("mxl_audio_grain_us") == 125,
+        "3a'. une valeur proposée part bien vers les scripts (125 µs)")
+reglages.clear()
 verifie("'mxl_audio_grain_us'" in HTML, "3b. relu au chargement de la page")
 for lang in ("fr", "en"):
     cat = json.load(open(os.path.join(RACINE, "i18n", lang + ".json"), encoding="utf-8"))
-    verifie(all(cat.get("settings.mxl.grain_" + k) for k in ("title", "help", "lbl", "1ms", "hint")),
+    verifie(all(cat.get("settings.mxl.grain_" + k) for k in ("title", "help", "lbl", "1ms", "250us", "125us", "hint")),
             "3c. textes du réglage (%s)" % lang)
 AIDE = open(os.path.join(RACINE, "templates", "aide.html"), encoding="utf-8").read()
 verifie('id="wiki-art-paquets-audio"' in AIDE and "id: 'paquets-audio'" in AIDE,

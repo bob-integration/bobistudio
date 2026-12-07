@@ -149,6 +149,14 @@ def _producer_of(shm):
     return None
 
 
+def _forget(key):
+    """The drift of this slot is over: forget it in RAM AND on disk. Only the RAM copy used to be
+    dropped; after an orchestrator restart the persisted signature came back, and the SAME drift
+    reappearing later was taken as already handled — no alert, no UDC (bench, 2026-12-02)."""
+    _signaled.pop(key, None)
+    _episodes.retirer(key)
+
+
 def scan_once():
     """Un tour de surveillance. Retourne la liste des dérives détectées (dicts)."""
     from . import settings as _st, tx_maintenance as _txm
@@ -162,6 +170,7 @@ def scan_once():
         for i, _slot in enumerate(params.get("tx_slots") or []):
             shm = (params.get(cle_tx_shm(i)) or "").strip()
             if not shm:
+                _forget((vmid, i))              # unwired: whatever drift it had is over
                 continue
             sf = _txm.slot_format(params, i)
             if not sf or not (sf.get("width") and sf.get("height")):
@@ -175,7 +184,7 @@ def scan_once():
             axes = _txm.format_diff(real, sf)
             key = (vmid, i)
             if not axes:
-                _signaled.pop(key, None)
+                _forget(key)
                 continue
             sig = "|".join("%s=%s" % (a["axis"], a["source"]) for a in axes)
             if key not in _signaled:
@@ -243,12 +252,14 @@ def start(interval=60):
     _started = True
 
     def _loop():
+        from . import liveness
         while True:
             try:
                 purger_episodes()
                 scan_once()
+                liveness.beat("tx-format-watch", interval)
             except Exception as e:
-                log.warning("tx_format_watch: %s", e)
+                liveness.fail("tx-format-watch", log, e)
             time.sleep(interval)
 
     threading.Thread(target=_loop, daemon=True, name="tx-format-watch").start()

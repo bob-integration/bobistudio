@@ -20,6 +20,7 @@ canary one-shot via `host_ops.ssh_run` (agent /v1/host/exec ou SSH), throttlé d
 """
 import time
 import logging
+from .live_state import runs_in_monitor  # web role: runs in the monitor process
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from .host_ops import ssh_run
@@ -175,6 +176,7 @@ def _sample_cycle(nodes):
         _sampling.release()
 
 
+@runs_in_monitor("membw.sample_all", wait_s=60)
 def sample_all(force=False):
     """REPLI exec : canary one-shot via ssh_run pour les nœuds qui n'auto-reportent PAS
     (agent < 0.14.0, nœud legacy SSH) — les nœuds vus par `ingest()` dans les 3 derniers
@@ -206,9 +208,16 @@ def latest():
     return dict(_last)
 
 
+@runs_in_monitor("membw.reset_baseline")
 def reset_baseline(node_id=None):
     """Réinitialise la référence (ex. après ajout de RAM / changement matériel)."""
     if node_id is None:
         _baseline.clear()
     else:
         _baseline.pop(node_id, None)
+
+
+# Shared with the web process (app/live_state.py): filled by the sampler, read by the routes.
+from . import live_state as _live_state                                       # noqa: E402
+
+_live_state.share(globals(), "membw", ("_last",))

@@ -161,8 +161,8 @@ print("\n── Ressources IS-04 (§ Senders / Receivers) ───────�
 from app.database import db_get_containers as _dgc                   # noqa: E402
 _parc = len(_dgc() or [])
 if not _parc:
-    print("  ⃠     aucun conteneur sur cette installation — les contrôles de ressources IS-04")
-    print("        ne peuvent RIEN prouver ici et sont SAUTÉS (ils ne sont pas « passés »).")
+    print("  SKIP(env): no container on this installation - the IS-04 resource checks can prove "
+          "NOTHING here and were not run (they did not « pass »)")
     print("\n%d contrôle(s) OK, %d en échec." % (len(reussites), len(echecs)))
     sys.exit(1 if echecs else 0)
 

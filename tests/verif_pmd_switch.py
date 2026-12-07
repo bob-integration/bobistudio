@@ -177,5 +177,21 @@ verifie(i_guard < i_store < i_upsert, "★ and the address read on the node is t
         (i_guard, i_store, i_upsert))
 verifie('"error_code": "dpdk_without_pci"' in src, "and refuses with a code when it cannot")
 
+# A second standalone media port must not take the primary bridge (nodes.mtl_iface).
+_rows = [{"ifname": IFN, "role": "media2110"}, {"ifname": "ens1f1np1", "role": "media2110"}]
+verifie(ps.takes_primary_bridge(IFN, "red", "ens9", _rows), "a red leg takes the bridge")
+verifie(not ps.takes_primary_bridge(IFN, "blue", "", _rows), "a blue leg never does")
+verifie(ps.takes_primary_bridge(IFN, None, "", []), "first standalone port: it takes the bridge")
+verifie(ps.takes_primary_bridge(IFN, None, IFN, _rows), "the primary saved again keeps it")
+verifie(not ps.takes_primary_bridge("ens1f1np1", None, IFN, _rows),
+        "★ a second standalone port leaves the bridge to the declared primary")
+verifie(ps.takes_primary_bridge("ens1f1np1", None, "gone0", _rows),
+        "a bridge naming a port that is no longer a media port is taken over")
+verifie(ps.takes_primary_bridge("ens1f1np1", None, IFN, [{"ifname": IFN, "role": "rdma"}]),
+        "and so is one whose port changed role")
+verifie("takes_primary_bridge(ifname, pair_role" in src
+        and 'if role == "media2110" and (pair_role in (None, "red")):' not in src,
+        "★ the interface route asks before moving the bridge")
+
 print("\n✓ all green" if not ko else "\n✗ %d failure(s)" % ko)
 sys.exit(1 if ko else 0)

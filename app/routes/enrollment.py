@@ -7,6 +7,7 @@
 Media Redfish), boot réseau PXE/UEFI HTTP. Quatre voies différentes vers le même
 `_enroll_finalize` (déclenché par POST /api/nodes/enroll, appelé par le nœud vierge)."""
 
+import logging
 import os
 import re
 import secrets
@@ -17,6 +18,7 @@ from flask import jsonify, request, send_file, Response
 from . import bp
 from .images import _provision_shared_images
 from ..auth import require_perm
+from .. import remote_cmd as _rc
 from ..database import (db_get_node, db_add_node, db_update_node, db_add_alert,
                         db_get_node_by_enroll_token)
 
@@ -289,8 +291,12 @@ def api_node_enroll():
     upd = {"host": ip or "", "status": "enrolling", "enroll_token": ""}
     # Capture l'inventaire matériel pour la config réseau POST-enrôlement (choix du parent macvlan
     # depuis l'UI). ice_iface (E810) → mtl_iface direct ; nics/mac mémorisés dans le profil.
-    if facts.get("ice_iface"):
+    # Reported by the machine being enrolled, before it is trusted: kept only if it is written
+    # as an interface name (it later reaches command lines run on the node).
+    if _rc.safe_iface(facts.get("ice_iface")):
         upd["mtl_iface"] = facts["ice_iface"]
+    elif facts.get("ice_iface"):
+        logging.getLogger(__name__).warning("enroll: ice_iface ignored, not an interface name (%.40r)", facts.get("ice_iface"))
     if facts.get("nics") or facts.get("mac"):
         prof["enroll_facts"] = {"nics": facts.get("nics"), "mac": facts.get("mac"),
                                 "ice_iface": facts.get("ice_iface")}
@@ -467,12 +473,30 @@ def api_node_iso_status(node_id):
 def api_node_ilo_creds(node_id):
     """Enregistre les identifiants iLO (host/user/password) du nœud. Le champ mot de passe est blanc
     au rendu (sécurité) : un POST sans mot de passe NE DOIT PAS écraser celui déjà stocké (sinon
-    re-sauver l'hôte vide le mot de passe → 401 NoValidSession au déploiement)."""
+    re-sauver l'hôte vide le mot de passe → 401 NoValidSession au déploiement).
+
+    `bmc_vendor` (optional) picks the Redfish paths, `hpe` or `dell` (cf. app/ilo.py); absent, the
+    stored one is kept. `none` DECLARES that the machine has no BMC: credentials are dropped and the
+    « BMC non renseigné » warning goes away. `clear: true` forgets the BMC entirely, password
+    included, and makes it unknown again (warning back)."""
+    from ..ilo import _VENDORS
     if not db_get_node(node_id):
         return jsonify({"ok": False, "error": "nœud introuvable"}), 404
     d = request.json or {}
+    if d.get("clear") is True:
+        db_update_node(node_id, ilo_host="", ilo_user="", ilo_password="", bmc_vendor="hpe")
+        return jsonify({"ok": True})
+    if str(d.get("bmc_vendor") or "").strip().lower() == "none":
+        db_update_node(node_id, ilo_host="", ilo_user="", ilo_password="", bmc_vendor="none")
+        return jsonify({"ok": True})
     fields = {"ilo_host": (d.get("ilo_host") or "").strip(),
               "ilo_user": (d.get("ilo_user") or "").strip()}
+    vendor = d.get("bmc_vendor")
+    if vendor is not None:
+        vendor = str(vendor).strip().lower()
+        if vendor not in _VENDORS:
+            return jsonify({"ok": False, "error": "bmc_vendor: " + " | ".join(sorted(_VENDORS))}), 400
+        fields["bmc_vendor"] = vendor
     pwd = d.get("ilo_password")
     if pwd:   # ne mettre à jour le mot de passe que s'il est fourni non vide
         fields["ilo_password"] = pwd

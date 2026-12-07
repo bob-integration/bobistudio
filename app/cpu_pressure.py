@@ -379,3 +379,9 @@ def for_container(vmid):
                 return {"some": (psi.get("some") or {}).get("avg60"),
                         "full": (psi.get("full") or {}).get("avg60")}
     return {}
+
+
+# Shared with the web process (app/live_state.py): filled by the sampler, read by the routes.
+from . import live_state as _live_state                                       # noqa: E402
+
+_live_state.share(globals(), "cpu_pressure", ("_last",))

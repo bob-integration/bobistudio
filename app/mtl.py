@@ -1143,40 +1143,39 @@ IRQ_SCRIPT_PATH = "/usr/local/sbin/bobi-irq-housekeeping.sh"
 IRQ_SCRIPT = """#!/bin/sh
 # BOBI — repose les IRQ NON managees hors des coeurs ISOLES du moteur 2110.
 # Genere par app/mtl.py (ensure_irq_housekeeping) — ne pas editer a la main.
+# Only NARROWS: each affinity loses the isolated band and keeps the rest, so a re-run does not
+# undo what the node agent removed for its partitions. default_smp_affinity is narrowed too: an
+# IRQ requested AFTER this unit (a NIC opened later) inherits it.
 set -u
-ISO=$(cat /sys/devices/system/cpu/isolated 2>/dev/null || true)
+IRQ_ROOT=${BOBI_IRQ_ROOT:-/proc/irq}
+ISO=$(cat "${BOBI_ISO_FILE:-/sys/devices/system/cpu/isolated}" 2>/dev/null || true)
 if [ -z "$ISO" ]; then
   echo "bobi-irq: aucun coeur isole -> rien a faire"
   exit 0
 fi
-N=$(nproc --all 2>/dev/null || echo 0)
+N=${BOBI_NPROC:-$(nproc --all 2>/dev/null || echo 0)}
 if [ "$N" -le 0 ]; then
   echo "bobi-irq: nombre de CPU illisible (nproc) -> abandon" >&2
   exit 1
 fi
-# Expansion COMPLETE de la cpulist : plusieurs plages separees par des virgules ('1-18,49-66'),
+# Expansion COMPLETE d'une cpulist : plusieurs plages separees par des virgules ('1-18,49-66'),
 # elements isoles ('3') compris. Un simple premier/dernier serait FAUX des que l'HT est actif.
-ISOL=""
-for p in $(echo "$ISO" | tr ',' ' '); do
-  lo=$(echo "$p" | cut -d- -f1)
-  hi=$(echo "$p" | cut -d- -f2)
-  [ -n "$hi" ] || hi=$lo
-  i=$lo
-  while [ "$i" -le "$hi" ] 2>/dev/null; do
-    ISOL="$ISOL $i"
-    i=$((i+1))
+expand() {
+  for p in $(echo "$1" | tr ',' ' '); do
+    lo=${p%-*}; hi=${p#*-}
+    i=$lo
+    while [ "$i" -le "$hi" ] 2>/dev/null; do
+      printf ' %s' "$i"
+      i=$((i+1))
+    done
   done
-done
+  echo ' '
+}
+ISOL=$(expand "$ISO")
 HK=""
 i=0
 while [ "$i" -lt "$N" ]; do
-  keep=1
-  for x in $ISOL; do
-    if [ "$x" = "$i" ]; then keep=0; break; fi
-  done
-  if [ "$keep" = "1" ]; then
-    if [ -z "$HK" ]; then HK="$i"; else HK="$HK,$i"; fi
-  fi
+  case "$ISOL" in *" $i "*) ;; *) HK="$HK${HK:+,}$i" ;; esac
   i=$((i+1))
 done
 if [ -z "$HK" ]; then
@@ -1191,15 +1190,42 @@ if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet irqbalanc
   rc=1
 fi
 n=0; fixes=0
-for f in /proc/irq/[0-9]*/smp_affinity_list; do
+for f in "$IRQ_ROOT"/[0-9]*/smp_affinity_list; do
   [ -e "$f" ] || continue
-  if echo "$HK" > "$f" 2>/dev/null; then
+  cur=$(cat "$f" 2>/dev/null) || continue
+  new=""; hit=0
+  for c in $(expand "$cur"); do
+    case "$ISOL" in *" $c "*) hit=1 ;; *) new="$new${new:+,}$c" ;; esac
+  done
+  [ "$hit" = "1" ] || continue           # already off the band
+  [ -n "$new" ] || new=$HK                # pinned to the band only: whole housekeeping
+  if echo "$new" > "$f" 2>/dev/null; then
     n=$((n+1))
   else
     fixes=$((fixes+1))   # IRQ managees/per-cpu: non deplacables (attendu, pas une erreur)
   fi
 done
-echo "bobi-irq: $n IRQ posees sur le housekeeping $HK (bande isolee $ISO) ; $fixes IRQ non deplacables (managees/per-cpu)"
+# Default mask: hex, 32-bit words separated by commas, most significant word first.
+DEF=$(cat "$IRQ_ROOT/default_smp_affinity" 2>/dev/null || true)
+dflt="inchange"
+if [ -n "$DEF" ]; then
+  nw=$(echo "$DEF" | tr ',' ' ' | wc -w)
+  out=""; k=0; any=0
+  for w in $(echo "$DEF" | tr ',' ' '); do
+    idx=$((nw-1-k)); v=$((0x$w))
+    for c in $ISOL; do
+      [ $((c/32)) -eq "$idx" ] && v=$((v & ~(1 << (c%32))))
+    done
+    [ "$v" -ne 0 ] && any=1
+    out="$out${out:+,}$(printf '%08x' "$v")"
+    k=$((k+1))
+  done
+  if [ "$any" = "1" ] && [ "$out" != "$DEF" ]; then
+    if echo "$out" > "$IRQ_ROOT/default_smp_affinity" 2>/dev/null; then dflt="$out"
+    else dflt="ECHEC"; rc=1; echo "bobi-irq: default_smp_affinity non ecrit ($out)" >&2; fi
+  fi
+fi
+echo "bobi-irq: $n IRQ retirees de la bande isolee $ISO (housekeeping $HK) ; $fixes IRQ non deplacables (managees/per-cpu) ; masque par defaut $dflt"
 exit $rc
 """
 
@@ -1591,6 +1617,8 @@ def ensure_mxl_domain_def(node, run=None):
 VFIO_BINDS_PATH     = "/etc/bobi/vfio-binds"
 VFIO_BIND_UNIT      = "bobi-vfio-bind.service"
 VFIO_BIND_UNIT_PATH = f"/etc/systemd/system/{VFIO_BIND_UNIT}"
+# Reported by the bind plan for a port left on its bifurcated kernel driver (mlx5).
+VFIO_BIFURCATED_MARK = "bifurcated PMD, stays on its kernel driver"
 
 # Driver kernel de retour au rollback (E810). Le plan unbind vérifie qu'on y revient.
 VFIO_KERNEL_DRIVER = "ice"
@@ -1721,8 +1749,13 @@ def vfio_bind_plan(node, bdf):
 BDF="{b}"
 DEV="/sys/bus/pci/devices/$BDF"
 [ -e "$DEV" ] || {{ echo "@@ERR device PCI $BDF introuvable"; exit 1; }}
-modprobe vfio-pci
 CUR=$(basename "$(readlink "$DEV/driver" 2>/dev/null)" 2>/dev/null || true)
+# A bifurcated PMD (ConnectX, mlx5) opens the port THROUGH its kernel driver: vfio-pci would take
+# the port away from DPDK, and the netdev from ptp4l and IGMP. Nothing to bind, nothing to persist.
+case "$CUR" in mlx5_core|mlx4_core)
+  echo "@@SKIP $BDF {VFIO_BIFURCATED_MARK} ($CUR)"; exit 0;;
+esac
+modprobe vfio-pci
 if [ "$CUR" = "vfio-pci" ]; then
   echo "@@SKIP $BDF deja sur vfio-pci"
 else
@@ -1822,7 +1855,8 @@ def vfio_bind_apply(node, bdf, run=None):
     """Applique `vfio_bind_plan` sur le nœud (runner injectable, défaut agent-nœud).
     Renvoie (ok, msg, checks). Propage GardeFouVfio (refus AVANT toute exécution)."""
     ok, msg, checks = _vfio_executer(vfio_bind_plan, node, bdf, run=run)
-    if ok and run is None:                     # an injected runner is a dry run or a test
+    # A bifurcated port stays on its kernel driver: its ptp4l keeps running.
+    if ok and run is None and VFIO_BIFURCATED_MARK not in msg:
         _ptp4l_follow(node, bdf, bound=True)
     return ok, msg, checks
 

@@ -14,7 +14,7 @@ from .containers import detruire_container, MEDIA_HOST_DIR
 from .addressing import get_container_ip
 from .deploy import deployer_script
 from .database import (db_get_project, db_add_alert, db_get_containers,
-                       plugin_store_create, db_set_instance_uuid,
+                       plugin_store_create, db_set_instance_uuid, db_container_by_instance,
                        db_set_project_state, db_set_project_media_path)
 from .allocations import _used_vmids, next_free_vmid
 from . import settings, cpu_weight
@@ -892,9 +892,14 @@ def _restaurer_projet_verrouille(project_id, p, _p, _abort, only_vmids, preserve
         # Identité d'instance : COPIE = nouvel uuid (généré à la création, défaut, sûr) ;
         # DÉPLACEMENT (preserve_uuid) = on réapplique l'instance_uuid du snapshot → identité/NMOS
         # conservées (cf. doublon si la source tourne encore — assumé par le choix opérateur).
-        if preserve_uuid and c.get("instance_uuid"):
+        # COPY keeps the identity too when no container holds it any more (2026-12-06): restarting a
+        # project whose containers were destroyed is not a copy, and its instance uuid is an address
+        # (NMOS, /api/instances/<uuid>/…, emplacements) that must not change at every start. Only a
+        # copy NEXT TO a living original gets a new one.
+        if c.get("instance_uuid") and (preserve_uuid
+                                       or not db_container_by_instance(c["instance_uuid"])):
             db_set_instance_uuid(vmid, c["instance_uuid"])
-            _p("      · identité conservée (déplacement)")
+            _p("      · identité conservée" + (" (déplacement)" if preserve_uuid else ""))
 
         # Mémoires par-container (DVE, multiview, presets…) : recréées sous le
         # nouveau vmid (scope remappé). Embarquées dans le snapshot à la sauvegarde.

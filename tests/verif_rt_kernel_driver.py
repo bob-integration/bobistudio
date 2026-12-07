@@ -57,7 +57,7 @@ def entry(k):
 
 def probe_for(running=RT, rt_kernels=(RT,), default="saved", saved=None, nvidia_rt=True, dkms_rt=True,
               ice_running=None, ice_rt=None, os_id="debian", sb="SecureBoot disabled", loaded="nvidia blackmagic_io",
-              no_initrd=(), rt_pkgs=None, decklink=0):
+              no_initrd=(), rt_pkgs=None, decklink=0, decklink_rt_fix=""):
     ks = [OLD, STD] + list(rt_kernels)
     kmods = {OLD: (True, "-"), STD: (False, "-")}
     for k in rt_kernels:
@@ -86,6 +86,7 @@ def probe_for(running=RT, rt_kernels=(RT,), default="saved", saved=None, nvidia_
         "grub_cfg": cfg(ks),
         "secureboot": sb + "\n",
         "decklink": "%d\n" % decklink,
+        "decklink_rt_fix": decklink_rt_fix + ("\n" if decklink_rt_fix else ""),
     }
     return lambda name: (0, out[name])
 
@@ -180,6 +181,31 @@ p = plan(running=STD, rt_kernels=(), sb="SecureBoot enabled", decklink=1)
 verifie(p["status"] == "refused", "13e Secure Boot + DeckLink → still refused", p)
 verifie(R.gather_facts(lambda n: (0, "garbage") if n == "decklink" else probe_for()(n))["decklink"] == 0,
         "13f unreadable count → 0, never a crash", "")
+p = plan(running=STD, rt_kernels=(), decklink=2, decklink_rt_fix="16.5a1")
+verifie(p["status"] == "install" and p["code"] == "rt_not_installed",
+        "13k DeckLink whose driver source carries the PREEMPT_RT fix → install (2026-12-07)", p)
+p = plan(running=STD, rt_kernels=(), sb="SecureBoot enabled", decklink=1, decklink_rt_fix="16.5a1")
+verifie(p["status"] == "refused" and p["code"] == "secure_boot_modules",
+        "13l fixed source does not lift the Secure Boot refusal", p)
+_asked = []
+R.gather_facts(lambda n: (_asked.append(n), probe_for()(n))[1])
+verifie("decklink_rt_fix" not in _asked, "13m no DeckLink → the fix probe is not run", _asked)
+
+import subprocess as _sp, tempfile as _tf                                            # noqa: E401
+_MARK = 'static_assert(offsetof(bmio_notify_list_t, lock) == 0x28, "x");\n'
+for _titre, _ver, _entete, _attendu in (("fixed header", "16.5a1", _MARK, "16.5a1"),
+                                        ("stock header", "16.5a1", "wait_queue_head_t wait;\n", ""),
+                                        ("no driver installed", "", _MARK, "")):
+    with _tf.TemporaryDirectory() as d:
+        os.makedirs(os.path.join(d, "src", "blackmagic-io-16.5a1"))
+        open(os.path.join(d, "src", "blackmagic-io-16.5a1", "bmio_client.h"), "w").write(_entete)
+        os.mkdir(os.path.join(d, "bin"))
+        open(os.path.join(d, "bin", "dpkg-query"), "w").write("#!/bin/sh\nprintf '%s'\n" % _ver)
+        os.chmod(os.path.join(d, "bin", "dpkg-query"), 0o755)
+        _cmd = R.PROBES["decklink_rt_fix"].replace("/usr/src/", os.path.join(d, "src") + "/")
+        _out = _sp.run(["bash", "-c", _cmd], capture_output=True, text=True,
+                       env=dict(os.environ, PATH=os.path.join(d, "bin") + ":" + os.environ["PATH"])).stdout
+    verifie(_out.strip() == _attendu, "13n real probe, %s → « %s »" % (_titre, _attendu), repr(_out))
 import inspect as _insp
 _src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "node_agent", "install-node.sh"),
             encoding="utf-8").read()

@@ -17,6 +17,7 @@ from .shared import _fetch_host_nics, _mtl_total_queues, _ptp_apply_core
 from .images import _build_host, _present_tags, _image_tag, _image_present, _IMAGES, IMAGE_ORDER
 from .nodes import _node_build_status, _node_wants
 from ..auth import require_perm, require_login
+from .. import remote_cmd as _rc
 from ..addressing import (controller_ipv4s as _controller_ipv4s,
                           controller_on_subnet as _controller_on_subnet,
                           controller_route_to as _controller_route_to)
@@ -282,6 +283,13 @@ def api_node_container_network_set(node_id):
     if not parent:
         return jsonify({"error": "interface parent requise — ou déclarer le rôle « Management + "
                                  "Containers » sur la carte concernée (Réseau → Interfaces)"}), 400
+    # Parent and VLAN are written into scripts and systemd units on the node: they have to BE an
+    # interface name and a VLAN id, whoever typed them.
+    if _rc.safe_iface(parent) is None:
+        return jsonify({"error": "nom d'interface parent invalide\u00a0: %.40r" % parent}), 400
+    _vlan = str(d.get("vlan") or "").strip()
+    if _vlan and _vlan != "0" and _rc.safe_vlan(_vlan) is None:
+        return jsonify({"error": "VLAN invalide (1 à 4094)\u00a0: %.20r" % _vlan}), 400
     # Un parent CONTRAIRE au rôle déclaré est refusé, pas appliqué en silence : c'est exactement la
     # divergence qui a rendu r620-3 inutilisable pendant des jours. Comparaison sur la carte de base
     # (un VLAN taggé donne `eno1.20`, qui reste porté par `eno1`).
@@ -380,8 +388,8 @@ def api_node_container_network_set(node_id):
     # VLAN taggé (réglage PAR-NŒUD : seulement si la carte parent est un port trunk) : parent =
     # <nic>.<vid>. La sous-interface est créée sur le nœud via l'agent ET persistée (unité systemd
     # oneshot, comme install-node.sh) → survit au reboot. Sinon (port access/untagged), parent nu.
-    vlan = str(d.get("vlan") or "").strip()
-    if vlan and vlan != "0" and "." not in parent:
+    vlan = str(_rc.safe_vlan(_vlan) or "")
+    if vlan and "." not in parent:
         vif = "%s.%s" % (parent, vlan)
         script = "/usr/local/sbin/bobi-vlan-%s.sh" % vif
         cmd = (
@@ -597,6 +605,8 @@ def api_node_io2110(node_id):
     media_ip   = (d.get("media_ip") or "").strip()   # IP du plan média 2110 (CIDR), '' = inchangé
     if not mtl_iface:
         return jsonify({"error": "carte E810 (mtl_iface) requise"}), 400
+    if _rc.safe_iface(mtl_iface) is None:
+        return jsonify({"error": "nom d'interface invalide (mtl_iface)\u00a0: %.40r" % mtl_iface}), 400
     if media_ip:
         import re as _re
         if not _re.match(r"^\d{1,3}(\.\d{1,3}){3}/\d{1,2}$", media_ip):
@@ -953,6 +963,10 @@ def api_node_interface_set(node_id, ifname):
     if not ifname:
         return jsonify({"error": "interface requise"}), 400
     d = request.json or {}
+    # A declared interface name is reused in command lines, scripts and units on the node. Deleting
+    # stays possible whatever the name, so a row written before this check can be removed.
+    if _rc.safe_iface(ifname) is None and not d.get("delete"):
+        return jsonify({"error": "nom d'interface invalide\u00a0: %.40r" % ifname}), 400
     # Rôle courant (AVANT modif) : sert à ne déclencher l'auto-provisionnement QUE pour un changement
     # touchant un port média 2110 (revue m2 — sinon chaque édition d'interface anodine, management/rdma,
     # spawn un thread ensure_node_engine → verify_image inutile + aggrave la fenêtre TOCTOU M1).
@@ -1237,7 +1251,9 @@ def api_node_interface_set(node_id, ifname):
     # Pont de compatibilité : la ligne media2110/red reste la source de mtl_iface/media_ip que lit le
     # chemin de déploiement 2110_io (docker_driver.ensure_media_ip). On resynchronise après upsert.
     media_msg = ""
-    if role == "media2110" and (pair_role in (None, "red")):
+    from .. import pmd_switch as _pmdb
+    if role == "media2110" and _pmdb.takes_primary_bridge(ifname, pair_role, node.get("mtl_iface"),
+                                                          _dgni(node_id)):
         db_update_node(node_id, mtl_iface=ifname)
         if ip_cidr:
             db_update_node(node_id, media_ip=ip_cidr)
@@ -1523,6 +1539,9 @@ def _ensure_vlan_parent(host, parent):
     Indispensable pour macvlan sur un VLAN taggé (cf. piège VLAN natif). Retourne (ok, msg)."""
     from ..host_ops import ssh_run
     import shlex as _sh
+    # The name is appended to the node's interfaces file, not only passed as a word.
+    if _rc.safe_iface(parent) is None:
+        return False, "nom d'interface parent invalide\u00a0: %.40r" % (parent,)
     if "." not in parent:
         return True, "interface physique/bridge (pas de VLAN à créer)"
     base, vid = parent.rsplit(".", 1)
@@ -1787,7 +1806,7 @@ def api_docker_install():
 @bp.route("/api/nodes/<int:node_id>/readiness", methods=["GET"])
 @require_perm("settings.edit")
 def api_node_readiness(node_id):
-    """Agrégat de readiness d'un nœud pour la carte Déploiement → Nœuds : réseau containers + io2110
+    """Agrégat de readiness d'un nœud pour la page du nœud (Réglages → Nœuds) : réseau containers + io2110
     (E810/PTP) + preflight + images. Chaque sous-sonde est best-effort (try/except) : une lenteur agent
     ne doit pas 500 la carte. Valeurs CLUSTER (subnet/passerelle/plage/VLAN/domaine PTP) en lecture seule."""
     from .. import node_driver, settings as _st, ptp, mtl

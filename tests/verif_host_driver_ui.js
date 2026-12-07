@@ -112,6 +112,20 @@ const iw = h.indexOf('PREEMPT_RT'), ip = h.indexOf('toutes à jour');
 ok(iw >= 0 && h.includes('noyau temps réel PREEMPT_RT (6.12.118+deb13-rt-amd64)') && !/settings\.hostdrv\.[a-z_.]+/.test(h),
    'noyau RT : avertissement traduit, noyau nommé, aucune clé brute', h.slice(0, 400));
 ok(iw >= 0 && ip > iw, 'noyau RT : l\'avertissement précède « toutes à jour »', 'avertissement ' + iw + ', plan ' + ip);
+render(7, 'blackmagic', Object.assign({}, bmOk, { warnings: [{ code: 'preempt_rt_patched',
+  params: { kernel: '6.12.116+deb13-rt-amd64', version: '16.5a1' } }] }));
+h = els['hostdrv_blackmagic_7'].innerHTML;
+ok(h.includes('(6.12.116+deb13-rt-amd64)') && h.includes('Desktop Video 16.5a1') && h.includes('correctif non officiel')
+   && !h.includes('démarrer ce nœud sur un noyau non temps réel') && !/settings\.hostdrv\.[a-z_.]+/.test(h),
+   'noyau RT corrigé : la note du correctif, pas l\'avertissement de plantage', h.slice(0, 400));
+// ── Correctif PREEMPT_RT posé par le job (2026-12-07) : statut, explication et étape traduits, bouton présent.
+render(7, 'blackmagic', Object.assign({}, bmOk, { can_run: true,
+  plan: { status: 'rt_fix', code: 'rt_fix_needed', params: { version: '16.5a1' },
+          steps: [{ id: 'rt_fix', params: { version: '16.5a1' } }] } }));
+h = els['hostdrv_blackmagic_7'].innerHTML;
+ok(h.includes('Correctif RT à poser') && h.includes('Poser le correctif PREEMPT_RT sur Desktop Video 16.5a1')
+   && h.includes('hostDrvRun(') && !/settings\.hostdrv\.[a-z_.]+/.test(h),
+   'plan « rt_fix » : statut, étape traduits, bouton présent', h.slice(0, 400));
 render(7, 'blackmagic', bmOk);
 ok(!els['hostdrv_blackmagic_7'].innerHTML.includes('PREEMPT_RT'), 'sans avertissement : rien d\'affiché', '');
 process.exit(ko ? 1 : 0);

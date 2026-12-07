@@ -142,6 +142,18 @@ RÉPOND PLUS » (badge rouge sur toutes les pages) au bout d'une minute environ.
   `control_role` au besoin, redémarrer.
 - Tant qu'un standby n'est pas promu, il est sans risque (lecture seule) — on peut le laisser tourner.
 
+## Orchestrateur en deux processus
+
+Chaque contrôleur choisit seul s'il tourne en deux processus (web + surveillance, cf. INSTALL.md) :
+une paire mixte fonctionne.
+
+- Promotion, rétrogradation et redémarrage relancent les deux, le web d'abord. Chaque processus
+  relit son rôle au démarrage.
+- Sur le standby, le processus de surveillance tourne mais ne surveille rien.
+- La sonde du standby (`/api/ha/peer`) dit aussi l'état de la surveillance de l'actif. Si le web
+  de l'actif répond mais que sa surveillance est muette, le standby l'affiche, sans alerte de
+  bascule : l'actif lève lui-même l'alerte.
+
 ## Limites connues (assumées)
 
 - **Bascule du pilotage manuelle** (par conception : pas de quorum → pas d'auto-promotion). Le standby

@@ -65,6 +65,17 @@ def register(app):
         # 404, 403, 413… are deliberate answers, not failures: they pass through untouched.
         if isinstance(e, HTTPException):
             return e
+        # Split orchestrator: the monitoring process is silent or did not answer. An expected
+        # state with a known remedy (check bobistudio-monitor), not an unexpected error.
+        from .live_state import MonitorUnavailable
+        if isinstance(e, MonitorUnavailable):
+            from .i18n import t
+            log.warning("monitoring process unavailable on %s %s: %s", request.method,
+                        request.path, e)
+            if _veut_json():
+                return jsonify({"ok": False, "error": t("error.monitor_unavailable"),
+                                "code": "monitor_unavailable", "detail": str(e)[:200]}), 503
+            return t("error.monitor_unavailable"), 503
         # Flask logs the traceback itself ONLY when no handler is registered. Registering one
         # makes us responsible for it — losing the traceback would be a worse trade than the
         # generic page we are replacing.

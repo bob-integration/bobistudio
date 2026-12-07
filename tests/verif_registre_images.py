@@ -223,6 +223,34 @@ verifie(calls == [("tar", "/tmp/x.tar")], "nothing published: the tar, as before
 registry.usable = lambda: False
 verifie(im._publish_to_registry("bobi-test:1.0", "/tmp/x.tar") is None, "registry off: nothing published")
 
+print("\n5a. a tag rebuilt under the same version is published again (2026-12-05, bobi-mtl:0.108.11)")
+import app.registry as _reg_pub                                                # noqa: E402
+_pub_saved = {k: getattr(_reg_pub, k) for k in ("usable", "remote_digest", "publish_tar")}
+pushed = []
+_reg_pub.usable = lambda: True
+_reg_pub.remote_digest = lambda tag: "sha256:idx-old"
+_reg_pub.publish_tar = lambda tag, path: (pushed.append(path) or (True, "sha256:idx-new"))
+_reg_pub._record("bobi-rb:1.0", "sha256:idx-old", 1, config="sha256:cfg-old")
+_tar_saved = im._tar_config
+im._tar_config = lambda path: "sha256:cfg-new"
+verifie(im._publish_to_registry("bobi-rb:1.0", "/tmp/new.tar") == "sha256:idx-new" and pushed == ["/tmp/new.tar"],
+        "★ same tag, another image: published again, not skipped", pushed)
+pushed.clear()
+im._tar_config = lambda path: "sha256:cfg-old"
+verifie(im._publish_to_registry("bobi-rb:1.0", "/tmp/same.tar") == "sha256:idx-old" and pushed == [],
+        "the very same image: skipped (no gigabytes recompressed)", pushed)
+im._tar_config = lambda path: None
+verifie(im._publish_to_registry("bobi-rb:1.0", "/tmp/x.tar") == "sha256:idx-new" and pushed == ["/tmp/x.tar"],
+        "unreadable tar: published again, never assumed identical", pushed)
+pushed.clear()
+_reg_pub._record("bobi-old:1.0", "sha256:idx-old", 1)
+im._tar_config = lambda path: "sha256:cfg-old"
+verifie(im._publish_to_registry("bobi-old:1.0", "/tmp/x.tar") == "sha256:idx-new" and pushed == ["/tmp/x.tar"],
+        "record from before the image ID: published again once", pushed)
+im._tar_config = _tar_saved
+for _k, _v in _pub_saved.items():
+    setattr(_reg_pub, _k, _v)
+
 print("\n5b. node_only images: built ONCE, pulled by the others")
 import app.registry as _reg_mod                                                # noqa: E402
 B, N1, N2 = {"id": 10, "name": "build"}, {"id": 11, "name": "n11"}, {"id": 12, "name": "n12"}

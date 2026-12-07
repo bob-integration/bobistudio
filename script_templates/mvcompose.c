@@ -49,7 +49,7 @@ static int g_threads = 1;
 
 EXPORT void mvk_set_threads(int n) { g_threads = n < 1 ? 1 : n; }
 EXPORT int  mvk_get_threads(void) { return g_threads; }
-EXPORT int  mvk_abi_version(void) { return 8; }   /* 2=+rgba2yuv 3=+mixf/mixmap 4=+spl_* 5=+spl_gradient 6=+spl_blur2/rotmap/rotring 7=+spl_prefuse/outer 8=+kchroma/klin (mixer keyers) */
+EXPORT int  mvk_abi_version(void) { return 11; }   /* 2=+rgba2yuv 3=+mixf/mixmap 4=+spl_* 5=+spl_gradient 6=+spl_blur2/rotmap/rotring 7=+spl_prefuse/outer 8=+kchroma/klin (mixer keyers) 9=+box (multiview area filter) 10=+box_fields (box straight from the two fields of an interlaced frame) 11=+box_idx (box at gathered blocks: non-integer ratio) */
 
 /* --- blend : dst = (dst·(255−α) + src·α) / 255 --------------------------------------- */
 /* Équivalent bit-exact de script.py blend() : accumulation uint32, division entière.     */
@@ -181,6 +181,139 @@ EXPORT void mvk_place_u16(uint16_t *restrict dst, ptrdiff_t dst_stride,
         }
     }
 }
+
+/* --- box : area-filter reduction + placement in ONE pass (ABI 9, 2026-11-30) -----------------
+ * dst[r][c] = (sum of the sy×sx source block at (r·sy, c·sx) + n/2) / n,  n = sy·sx.
+ * Bit-exact with multiview `_box_reduce` (exact integer sum, round half up, floor division) —
+ * which ran in numpy under the DEFAULT scale filter, because `mvk_place` only does nearest:
+ * ~1/3 of a 1080i wall's compose time (dl-360-1, 0.116.39). Writes the canvas view directly:
+ * the reduced tile is never materialised, then copied.
+ * Division by n through an exact reciprocal: x ≤ n·65535 + n/2 < 2^24 for n ≤ 256, and with
+ * m = ceil(2^40 / n) the error on x/n is < 2^-16 < 1/n, so (x·m) >> 40 == x / n for every x
+ * reachable here. Returns 0 (nothing written) if n is out of [2, 256] — caller falls back.
+ *
+ * ABI 10 (2026-12-01): the body reads source row k of a WOVEN frame from the two fields —
+ * row k = (k odd ? bot : top) + (k >> 1)·fstride — so an interlaced input is reduced straight
+ * from its two grains, without weaving a full frame first (that weave was ~2/3 of a 1080i fabric
+ * shard's time: read cold, write 4 MB, read it again). A progressive plane is the special case
+ * top = src, bot = src + stride, fstride = 2·stride: one body, so mvk_box and mvk_box_fields can
+ * not drift apart. */
+
+/* x / n: a shift when n is a power of two (2x2, 4x4…), else the exact reciprocal above. */
+#define MVK_BOX_DIV(x) (pow2 ? ((uint32_t)(x) >> sh) : (uint32_t)(((uint64_t)(x) * m) >> 40))
+#define MVK_BOX_BODY(T)                                                                         \
+    const int n = sy * sx;                                                                      \
+    const int in_w = out_w * sx;                                                                \
+    if (n < 2 || n > 256 || out_h <= 0 || out_w <= 0 || in_w > 16384) return 0;                \
+    const uint64_t m = ((1ull << 40) + (uint64_t)n - 1) / (uint64_t)n;                          \
+    const uint32_t half = (uint32_t)(n / 2);                                                    \
+    const int pow2 = (n & (n - 1)) == 0;                                                        \
+    const int sh = __builtin_ctz((unsigned)n);                                                  \
+    _Pragma("omp parallel for schedule(static) num_threads(g_threads) if(g_threads > 1 && (int64_t)out_h * in_w * sy >= PAR_MIN)") \
+    for (int r = 0; r < out_h; r++) {                                                           \
+        /* (1) vertical: sum of the sy source rows over the whole tile width — contiguous,     \
+         *     vectorised; (2) horizontal: one strided pass per OUTPUT row, not per source row. */ \
+        uint32_t col[16384];                                                                    \
+        const size_t k0 = (size_t)r * sy;                                                       \
+        const T *s0 = ((k0 & 1) ? bot : top) + (k0 >> 1) * fstride;                             \
+        for (int x = 0; x < in_w; x++) col[x] = s0[x];                                          \
+        for (int i = 1; i < sy; i++) {                                                          \
+            const size_t k = k0 + (size_t)i;                                                    \
+            const T *s = ((k & 1) ? bot : top) + (k >> 1) * fstride;                            \
+            for (int x = 0; x < in_w; x++) col[x] += s[x];                                      \
+        }                                                                                       \
+        T *d = dst + (size_t)r * dst_stride;                                                    \
+        if (sx == 1) {                                                                          \
+            for (int c = 0; c < out_w; c++)                                                     \
+                d[c] = (T)MVK_BOX_DIV(col[c] + half);                              \
+        } else if (sx == 2) {                                                                   \
+            for (int c = 0; c < out_w; c++)                                                     \
+                d[c] = (T)MVK_BOX_DIV(col[2 * c] + col[2 * c + 1] + half);         \
+        } else if (sx == 3) {                                                                   \
+            for (int c = 0; c < out_w; c++)                                                     \
+                d[c] = (T)MVK_BOX_DIV(col[3 * c] + col[3 * c + 1] + col[3 * c + 2] + half);                                                        \
+        } else {                                                                                \
+            for (int c = 0; c < out_w; c++) {                                                   \
+                const uint32_t *b = col + (size_t)c * sx;                                       \
+                uint32_t t = half;                                                              \
+                for (int j = 0; j < sx; j++) t += b[j];                                         \
+                d[c] = (T)MVK_BOX_DIV(t);                                            \
+            }                                                                                   \
+        }                                                                                       \
+    }                                                                                           \
+    return 1;
+
+/* fstride = stride of ONE field (elements); top/bot = first row of each field. */
+EXPORT int mvk_box_fields_u8(uint8_t *restrict dst, ptrdiff_t dst_stride,
+                             const uint8_t *top, const uint8_t *bot, ptrdiff_t fstride,
+                             int sy, int sx, int out_h, int out_w)
+{ MVK_BOX_BODY(uint8_t) }
+
+EXPORT int mvk_box_fields_u16(uint16_t *restrict dst, ptrdiff_t dst_stride,
+                              const uint16_t *top, const uint16_t *bot, ptrdiff_t fstride,
+                              int sy, int sx, int out_h, int out_w)
+{ MVK_BOX_BODY(uint16_t) }
+
+EXPORT int mvk_box_u8(uint8_t *restrict dst, ptrdiff_t dst_stride,
+                      const uint8_t *restrict src, ptrdiff_t src_stride,
+                      int sy, int sx, int out_h, int out_w)
+{ return mvk_box_fields_u8(dst, dst_stride, src, src + src_stride, 2 * src_stride, sy, sx, out_h, out_w); }
+
+EXPORT int mvk_box_u16(uint16_t *restrict dst, ptrdiff_t dst_stride,
+                       const uint16_t *restrict src, ptrdiff_t src_stride,
+                       int sy, int sx, int out_h, int out_w)
+{ return mvk_box_fields_u16(dst, dst_stride, src, src + src_stride, 2 * src_stride, sy, sx, out_h, out_w); }
+
+/* --- box_idx : box at GATHERED blocks, the non-integer ratio (ABI 11, 2026-12-02) -----------
+ * dst[r][c] = (sum of the sy×sx block at (row_idx[r]·sy, col_idx[c]·sx) + n/2) / n.
+ * That is what multiview `resize_plane` does under the box filter when the ratio is not an
+ * integer: `_box_reduce` by the largest integer factor (sy, sx), then a nearest gather of the
+ * reduced plane (row_idx/col_idx, computed in Python with the SAME formula). Here only the blocks
+ * the gather keeps are summed, and nothing is materialised. Measured on dl-360-1 (2026-12-02):
+ * 1080i -> 552×306, the numpy path (weave + box + gather) was 5.7 ms of a shard's 6.3.
+ * Source rows come from two fields like MVK_BOX_BODY (a progressive plane: top = src,
+ * bot = src + stride, fstride = 2·stride). n = 1 is allowed: a plain gather. in_w = the width
+ * of the reduced plane × sx (columns summed per source row); every index must be in range —
+ * checked by the Python wrapper. Returns 0 (nothing written) if n is out of [1, 256]. */
+#define MVK_BOX_IDX_BODY(T)                                                                     \
+    const int n = sy * sx;                                                                      \
+    if (n < 1 || n > 256 || out_h <= 0 || out_w <= 0 || in_w <= 0 || in_w > 16384) return 0;   \
+    const uint64_t m = ((1ull << 40) + (uint64_t)n - 1) / (uint64_t)n;                          \
+    const uint32_t half = (uint32_t)(n / 2);                                                    \
+    const int pow2 = (n & (n - 1)) == 0;                                                        \
+    const int sh = __builtin_ctz((unsigned)n);                                                  \
+    _Pragma("omp parallel for schedule(static) num_threads(g_threads) if(g_threads > 1 && (int64_t)out_h * in_w * sy >= PAR_MIN)") \
+    for (int r = 0; r < out_h; r++) {                                                           \
+        uint32_t col[16384];                                                                    \
+        const size_t k0 = (size_t)row_idx[r] * sy;                                              \
+        const T *s0 = ((k0 & 1) ? bot : top) + (k0 >> 1) * fstride;                             \
+        for (int x = 0; x < in_w; x++) col[x] = s0[x];                                          \
+        for (int i = 1; i < sy; i++) {                                                          \
+            const size_t k = k0 + (size_t)i;                                                    \
+            const T *s = ((k & 1) ? bot : top) + (k >> 1) * fstride;                            \
+            for (int x = 0; x < in_w; x++) col[x] += s[x];                                      \
+        }                                                                                       \
+        T *d = dst + (size_t)r * dst_stride;                                                    \
+        for (int c = 0; c < out_w; c++) {                                                       \
+            const uint32_t *b = col + (size_t)col_idx[c] * sx;                                  \
+            uint32_t t = half;                                                                  \
+            for (int j = 0; j < sx; j++) t += b[j];                                             \
+            d[c] = (T)MVK_BOX_DIV(t);                                                           \
+        }                                                                                       \
+    }                                                                                           \
+    return 1;
+
+EXPORT int mvk_box_idx_fields_u8(uint8_t *restrict dst, ptrdiff_t dst_stride,
+                                 const uint8_t *top, const uint8_t *bot, ptrdiff_t fstride,
+                                 int sy, int sx, const int32_t *restrict row_idx, int out_h,
+                                 const int32_t *restrict col_idx, int out_w, int in_w)
+{ MVK_BOX_IDX_BODY(uint8_t) }
+
+EXPORT int mvk_box_idx_fields_u16(uint16_t *restrict dst, ptrdiff_t dst_stride,
+                                  const uint16_t *top, const uint16_t *bot, ptrdiff_t fstride,
+                                  int sy, int sx, const int32_t *restrict row_idx, int out_h,
+                                  const int32_t *restrict col_idx, int out_w, int in_w)
+{ MVK_BOX_IDX_BODY(uint16_t) }
 
 /* --- rgba2yuv : RGBA → Y + U/V sous-échantillonnés, FUSIONNÉ (ABI 2) -------------------- */
 /* Équivalent bit-exact de rgba_to_yuv / _rgba_to_yuv_xp (multiview) : mêmes expressions

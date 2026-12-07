@@ -259,7 +259,8 @@ def push_lv2():
 # l'opérateur découvrait la panne en constatant que la production ne répondait plus. On ne bascule
 # toujours pas tout seul (pas de quorum → risque de split-brain), mais on ARME une alarme et on
 # l'expose à l'UI : la décision reste humaine, l'information ne l'attend plus.
-_peer = {"checked_at": None, "alive": None, "fails": 0, "down_since": None, "reason": "—"}
+_peer = {"checked_at": None, "alive": None, "fails": 0, "down_since": None, "reason": "—",
+         "monitor": None}
 
 
 def peer_url():
@@ -275,6 +276,7 @@ def probe_peer():
     rien surveiller, et la raison le dit) ; `True` = il répond — y compris s'il REFUSE ce
     contrôleur (403 : vivant, mais appairage à refaire) ; `False` = injoignable."""
     from . import ha_tls
+    _peer["monitor"] = None          # unknown until the peer answers (never the last one seen)
     if not peer_url():
         return None, "pas d'adresse de pair"
     try:
@@ -289,6 +291,12 @@ def probe_peer():
         j = json.loads(txt.decode() or "{}")
     except ValueError:
         j = {}
+    _peer["monitor"] = (j.get("monitor") or {}).get("state")
+    if _peer["monitor"] == "stale":
+        # Split orchestrator: its web answers, its monitoring process does not publish any more.
+        # Alive (no failover alert: its own web reports the silence), but not said to be fine.
+        return True, (f"répond (rôle {j.get('role') or '?'}, mTLS), mais son processus de "
+                      f"surveillance est muet depuis {(j.get('monitor') or {}).get('age_s') or '?'} s")
     return True, f"répond (rôle {j.get('role') or '?'}, mTLS)"
 
 
@@ -309,6 +317,7 @@ def peer_state():
 def _watchdog_loop():
     """Boucle de sonde — DÉMARRÉE UNIQUEMENT par un contrôleur en veille (cf. main.py)."""
     from .database import db_add_alert
+    from . import liveness
     armed = False
     while True:
         try:
@@ -333,8 +342,12 @@ def _watchdog_loop():
                     armed = True
                     db_add_alert("alert.node.ha_actif_ne_repond_plus", "error", kind="node",
                                  params={"fails": _peer['fails'], "why": why})
+            liveness.beat("ha-peer-probe", max(5, int(settings.get("ha_watchdog_interval_s") or 15)))
         except Exception as e:
-            log.error("Chien de garde HA : %s", e)
+            liveness.fail("ha-peer-probe", log, e)
+        # Standby controller: no surveillance loop here, so this probe is the one that looks
+        # back at the liveness watchdog (mutual watch, cf. app/liveness.py).
+        liveness.watch_watchdog()
         time.sleep(max(5, int(settings.get("ha_watchdog_interval_s") or 15)))
 
 
@@ -370,6 +383,7 @@ def _replication_loop():
     """Boucle de poussée — DÉMARRÉE UNIQUEMENT par un contrôleur actif (cf. main.py). Pousse
     toutes les `ha_replicate_interval_min` minutes ; idle (log unique) si pas d'URL standby ;
     n'alerte qu'au passage en échec (anti-spam)."""
+    from . import liveness
     logged_idle = False
     while True:
         try:
@@ -381,8 +395,12 @@ def _replication_loop():
             else:
                 logged_idle = False
                 push_and_alert()
+            # A push that FAILS is a completed tick: it has its own alert just above. The beat
+            # says the loop still turns, not that the standby is reachable.
+            liveness.beat("ha-replication",
+                          max(60, int(settings.get("ha_replicate_interval_min") or 5) * 60))
         except Exception as e:
-            log.error("Boucle de réplication HA : %s", e)
+            liveness.fail("ha-replication", log, e)
         time.sleep(max(60, int(settings.get("ha_replicate_interval_min") or 5) * 60))
 
 

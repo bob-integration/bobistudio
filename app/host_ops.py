@@ -159,15 +159,28 @@ def parse_cpuset(s):
     return out
 
 
+_CPU_COUNT_TTL_S = 300.0
+_cpu_count_memo = {}    # host -> (monotonic ts, n); successes only
+
+
 def host_cpu_count(host):
-    """Nombre de CPUs en ligne sur l'host. Renvoie (ok, n, msg)."""
+    """Nombre de CPUs en ligne sur l'host. Renvoie (ok, n, msg).
+
+    Kept 5 min per host: the CPU map polls every 2 s and the count does not change while a
+    machine runs. A failure is never kept, so an unreachable host is retried on the next call."""
+    hit = _cpu_count_memo.get(host)
+    if hit and time.monotonic() - hit[0] < _CPU_COUNT_TTL_S:
+        return True, hit[1], "ok"
     rc, out, err = ssh_run(host, "nproc --all 2>/dev/null || echo 0", timeout=10)
     if rc != 0:
         return False, 0, f"nproc: {err.strip()}"
     try:
-        return True, int(out.strip()), "ok"
+        n = int(out.strip())
     except Exception:
         return False, 0, f"parse: {out!r}"
+    if n > 0:
+        _cpu_count_memo[host] = (time.monotonic(), n)
+    return True, n, "ok"
 
 
 

@@ -37,7 +37,7 @@ RACINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, RACINE)
 DOSSIER = os.environ.get("CART_PLUGIN_DIR") or os.path.join(RACINE, "plugins", "cartouchier")
 if not os.path.isfile(os.path.join(DOSSIER, "plugin.json")):
-    print("SAUTÉ : plugin cartouchier absent — rien à vérifier.")
+    print("SKIP(component): cartouchier plugin absent - nothing checked")
     sys.exit(0)
 
 ECHECS, OK = [], []

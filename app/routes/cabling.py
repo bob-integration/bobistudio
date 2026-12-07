@@ -1086,7 +1086,56 @@ def _wire_scope_err(to_vmid, from_vmid=None, shm=None, extra_shms=()):
 @bp.route("/api/home/wire", methods=["POST"])
 @require_perm("containers.deploy")
 def api_home_wire():
-    data = request.json or {}
+    return _wire_request(request.json or {})
+
+
+# A batch is bounded: one request holds a server thread while it applies its wires one by one.
+WIRE_BATCH_MAX = 64
+
+
+@bp.route("/api/home/wire_batch", methods=["POST"])
+@require_perm("containers.deploy")
+def api_home_wire_batch():
+    """Several wires in one request (multi-wiring on the Cables page): `{items: [<wire>, …]}`, each
+    item exactly the body of /api/home/wire, applied IN ORDER through the same path and the same
+    gates (rights, project boundary, TX format, confirmation).
+
+    A batch never confirms and never forces: `confirm` and `force` are dropped from its items. A
+    wire that would need either — confirmation of a disruptive TX change, a format mismatch, a
+    source outside the project — is HELD (`held: true`) with the answer it got, never applied:
+    the page then offers it one by one through the usual dialogs. Every item gets its result."""
+    items = (request.json or {}).get("items")
+    if not isinstance(items, list) or not items:
+        return jsonify({"ok": False, "error": "items: non-empty list expected"}), 400
+    if len(items) > WIRE_BATCH_MAX:
+        return jsonify({"ok": False, "error": "items: at most %d" % WIRE_BATCH_MAX}), 400
+    results = []
+    for i, it in enumerate(items):
+        if not isinstance(it, dict):
+            results.append({"i": i, "ok": False, "status": 400, "error": "item: object expected"})
+            continue
+        it = {k: v for k, v in it.items() if k not in ("confirm", "force")}
+        try:
+            resp = _wire_request(it)
+        except Exception as e:                                             # noqa: BLE001
+            log.error("wire batch item %d (%s → %s): %s", i, it.get("shm"), it.get("to_vmid"), e)
+            results.append({"i": i, "ok": False, "status": 500, "error": str(e)})
+            continue
+        r, code = resp if isinstance(resp, tuple) else (resp, 200)
+        body = r.get_json(silent=True) or {}
+        held = code in (403, 409) and bool(body.get("needs_confirm") or body.get("format_mismatch")
+                                           or body.get("format_conflict") or body.get("measured")
+                                           or body.get("reason") == "shm_not_in_project")
+        results.append(dict(body, i=i, status=code, ok=bool(body.get("ok")) and code < 300, held=held))
+    applied = sum(1 for r in results if r["ok"])
+    held = sum(1 for r in results if r.get("held"))
+    return jsonify({"ok": applied == len(results), "applied": applied, "held": held,
+                    "failed": len(results) - applied - held, "results": results})
+
+
+def _wire_request(data):
+    """One wire as the Cables page asks it → Flask response (or (response, status)). The body of
+    /api/home/wire, shared with /api/home/wire_batch so a batch item meets the same gates."""
     try:
         from_vmid = int(data.get("from_vmid") or 0)
         to_vmid   = int(data.get("to_vmid")   or 0)
@@ -1263,6 +1312,21 @@ def _udc_slot_tag(to_slot):
     n = str(int(n) + 1) if n.isdigit() else n
     return re.sub(r"[^a-z0-9]+", "-", f"{head}-{n}".lower()).strip("-")
 
+def _udc_home_node(to_vmid, from_vmid):
+    """Node for a UDC created without an explicit node: the CONSUMER's, else the producer's, else
+    the usual capacity pick. An MXL flow is local to its node; a UDC placed elsewhere needs two
+    inter-node links, and a node without an RDMA interface gets nothing. Picking by free capacity
+    alone put the UDC of a dl-360-1 engine on dell-1 (2026-12-02): black output."""
+    from ..database import db_get_container
+    from .. import docker_compute
+    for vmid in (to_vmid, from_vmid):
+        nid = (db_get_container(vmid) or {}).get("node_id")
+        # pick_compute_node honours the preference only when the node can host a compute container
+        if nid and docker_compute.pick_compute_node(nid) == nid:
+            return nid
+    return docker_compute.pick_compute_node(None)
+
+
 def _insert_udc(from_vmid, shm, to_vmid, kind, to_slot, mode, reuse_vmid=None, node_id=None):
     """Insère un UDC convertisseur entre producteur et consommateur (formats différents).
     mode 'create' : crée+déploie un UDC ; mode 'reuse' : réutilise un UDC libre (repli create).
@@ -1339,7 +1403,8 @@ def _insert_udc(from_vmid, shm, to_vmid, kind, to_slot, mode, reuse_vmid=None, n
                      kind="deploy", params={"vmid": udc_vmid})
     else:
         # Création d'un nouvel UDC sur le chemin Docker compute (udc = docker-only).
-        node_id = docker_compute.pick_compute_node(node_id)
+        node_id = (docker_compute.pick_compute_node(node_id) if node_id
+                   else _udc_home_node(to_vmid, from_vmid))
         if not node_id:
             db_add_alert("alert.cablage.udc_aucun_noeud_compute", "error", kind="deploy")
             return

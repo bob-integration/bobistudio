@@ -32,6 +32,16 @@ def api_state_relay():
     return jsonify(state_relay.stats())
 
 
+@bp.route("/api/liveness", methods=["GET"])
+@require_login
+def api_liveness():
+    """Liveness of the orchestrator's background loops (app/liveness.py): per loop, expected
+    period, age of the last completed tick, failed ticks, state (ok / stale / starting / idle /
+    not_instrumented), plus the watchdog's own beat. Read-only, memory only, no network call."""
+    from .. import liveness
+    return jsonify(liveness.snapshot())
+
+
 @bp.route("/api/server/connections", methods=["GET"])
 @require_perm("settings.edit")
 def api_server_connections():
@@ -223,7 +233,11 @@ def api_membw_measure():
 @require_perm("containers.deploy")
 def api_membw_reset():
     """Réinitialise la référence (à faire après ajout de RAM / changement matériel)."""
-    from .. import membw
+    from .. import membw, live_state
+    # Queued for the monitoring process: say it when that one is silent, instead of « ok ».
+    why = live_state.monitor_silent()
+    if why:
+        raise live_state.MonitorUnavailable("membw.reset_baseline: " + why)
     nid = (request.json or {}).get("node_id")
     membw.reset_baseline(int(nid) if nid not in (None, "") else None)
     return jsonify({"status": "ok"})

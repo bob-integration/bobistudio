@@ -186,7 +186,7 @@ le protocole qui les pilote.
 
 ## Architecture, côté code
 
-- **Contrôleur** : application Flask (port 5000) + thread de surveillance. Aucun conteneur de production ne tourne dessus (sauf mode « tout-en-un »).
+- **Contrôleur** : application Flask servie par Waitress (HTTP, port 5000) et cheroot (HTTPS), 16 fils chacun, + thread de surveillance. Paire actif + secours possible : base répliquée toutes les 5 min, bascule manuelle ([HA.md](HA.md)). Aucun conteneur de production ne tourne dessus (sauf mode « tout-en-un »).
 - **Nœuds** : machines Debian enrôlées (table `nodes`), pilotées par `app/node_driver.py` via un **agent-nœud** HTTP (`node_agent/agent.py`, token par nœud) qui gère le lifecycle Docker et les opérations hôte.
 - **Conteneurs** : créés par `app/docker_driver.py` (moteur ST 2110 MTL, NIC dédiée AF-XDP) et `app/docker_compute.py` (compute/média, réseau **macvlan** — une IP par conteneur).
 
@@ -247,7 +247,7 @@ Côté fichiers il ne reste que des chemins et des constantes, sans aucun secret
 ## Structure
 
 ```
-main.py               ← point d'entrée Flask (port 5000) + thread de surveillance
+main.py               ← point d'entrée (Waitress, port 5000) + thread de surveillance
 app/                  ← modules Python (deploy, plugins, node_driver, docker_driver, macros,
                         core_pool/placement, node_health, ptp, ha…) + app/routes/ (API REST)
 plugins/              ← un plugin par type de container (plugin.json + script.py + UI)

@@ -260,7 +260,7 @@ console.log(JSON.stringify(C.map(c=>{const g=M.geom(c.v,c.pw,c.ph,c.W,c.H);retur
             bad += 1
     check("8 JS = serveur : géométrie, contour, aller-retour écran/source", bad == 0, bad)
 else:
-    print("node absent : volet 8 ignoré")
+    print("SKIP(tool): node absent - part 8 not run")
 
 # 9. réglage « une image retouchée devient : une fiche à part / une version de son original »
 from app import settings as _st                                         # noqa: E402

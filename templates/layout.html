@@ -36,7 +36,8 @@
             if (typeof opts === 'string') opts = {message: opts};
             const {message, html, title = 'Confirmation', confirmLabel = 'Confirmer',
                    cancelLabel = 'Annuler', danger = false, confirmDisabled = false,
-                   alert = false} = opts || {};
+                   alert = false, altLabel = null} = opts || {};
+            // `altLabel` = a third choice between Cancel and Confirm: the promise then gives 'alt'.
             // `alert` = un seul bouton : rien à confirmer, on INFORME. Ajouté ici
             // plutôt qu'en modale maison dans une page : un dialogue accessible
             // (Échap, piège de focus, focus restauré) ne se réécrit pas à chaque
@@ -55,13 +56,15 @@
                         <div style="margin-bottom:var(--space-4); line-height:1.5">${bodyHtml}</div>
                         <div class="flex-row" style="justify-content:flex-end">
                             <button class="btn" data-act="cancel"${alert ? ' style="display:none"' : ''}>${_escp(cancelLabel)}</button>
+                            ${altLabel ? `<button class="btn" data-act="alt">${_escp(altLabel)}</button>` : ''}
                             <button class="btn ${danger ? 'btn-red' : 'btn-blue'}" data-act="ok" ${confirmDisabled ? 'disabled' : ''}>${_escp(confirmLabel)}</button>
                         </div>
                     </div>`;
                 document.body.appendChild(ov);
                 const okBtn = ov.querySelector('[data-act=ok]');
                 const cancelBtn = ov.querySelector('[data-act=cancel]');
-                const focusables = alert ? [okBtn] : [cancelBtn, okBtn];
+                const altBtn = ov.querySelector('[data-act=alt]');
+                const focusables = alert ? [okBtn] : [cancelBtn, ...(altBtn ? [altBtn] : []), okBtn];
                 function close(val) {
                     document.removeEventListener('keydown', onKey, true);
                     ov.remove();
@@ -80,6 +83,7 @@
                 }
                 okBtn.addEventListener('click', () => close(true));
                 cancelBtn.addEventListener('click', () => close(false));
+                if (altBtn) altBtn.addEventListener('click', () => close('alt'));
                 ov.addEventListener('mousedown', e => { if (e.target === ov) close(false); });
                 document.addEventListener('keydown', onKey, true);
                 // Action destructive : focus par défaut sur Annuler (Entrée ne détruit pas).
@@ -405,6 +409,104 @@
             if (!opts || opts.immediate !== false) passe();
             else timer = setTimeout(passe, ms);
             return { stop() { arrete = true; if (timer) clearTimeout(timer); timer = null; } };
+        };
+
+        // ─── Live document pushed by the server (app/live_topics.py), poll as the fallback ──────
+        // `url` streams server-sent events, each one a FULL JSON document → `onDoc(doc)`. While the
+        // stream is not open (connecting, refused, no EventSource, nothing after 4 s), `fallback`
+        // is polled every `ms` with MXLPoll, as before. A hidden tab leaves the stream and comes
+        // back when shown. Returns {stop(), setUrl(url)}.
+        //
+        // ⚠ ONE CONNECTION PER TOPIC FOR THE WHOLE BROWSER. The orchestrator speaks HTTP/1.1: a
+        // browser opens at most 6 connections to it, all tabs together, and a stream holds one for
+        // good. The streams therefore live in a SharedWorker (static/js/live_hub_worker.js) shared
+        // by every tab; one EventSource per tab is only the fallback without SharedWorker.
+        window.MXLLiveHub = (function () {
+            if (!window.SharedWorker) return null;
+            try {
+                const w = new SharedWorker('/static/js/live_hub_worker.js?v={{ asset_v('js/live_hub_worker.js') }}',
+                                           {name: 'mxl-live'});
+                const handlers = new Set(), counts = new Map();
+                w.port.onmessage = m => handlers.forEach(h => h(m.data || {}));
+                w.port.start();
+                setInterval(() => w.port.postMessage({op: 'ping'}), 10000);
+                window.addEventListener('pagehide', () => { w.port.postMessage({op: 'bye'}); counts.clear(); });
+                return {
+                    // Counted per tab: two readers of one topic in a page share the subscription.
+                    sub(url, h) {
+                        handlers.add(h);
+                        const n = (counts.get(url) || 0) + 1;
+                        counts.set(url, n);
+                        w.port.postMessage({op: 'sub', url});   // also replays the last document
+                    },
+                    unsub(url, h) {
+                        handlers.delete(h);
+                        const n = (counts.get(url) || 0) - 1;
+                        if (n > 0) counts.set(url, n);
+                        else { counts.delete(url); w.port.postMessage({op: 'unsub', url}); }
+                    },
+                };
+            } catch (e) { return null; }
+        })();
+        window.MXLLive = function(url, onDoc, fallback, ms) {
+            const hub = window.MXLLiveHub;
+            let es = null, subUrl = null, poll = null, retry = null, watch = null, stopped = false, direct = !hub;
+            function startPoll() { if (!poll && !stopped) poll = window.MXLPoll(fallback, ms); }
+            function stopPoll() { clearTimeout(watch); if (poll) { poll.stop(); poll = null; } }
+            function doc(data) {
+                let d;
+                try { d = JSON.parse(data); } catch (e) { return; }
+                stopPoll();
+                try { onDoc(d); } catch (e) { console.warn('[MXLLive]', e); }
+            }
+            function onHub(m) {
+                if (m.url !== subUrl) return;
+                if (m.type === 'open') stopPoll();
+                else if (m.type === 'doc') doc(m.data);
+                else if (m.type === 'error') startPoll();
+                else if (m.type === 'noes') { direct = true; open(); }   // no EventSource in the worker
+            }
+            function close() {
+                clearTimeout(watch);
+                if (subUrl !== null) { hub.unsub(subUrl, onHub); subUrl = null; }
+                if (es) { es.close(); es = null; }
+            }
+            function open() {
+                close();
+                if (stopped || document.hidden) return;
+                // Nothing within 4 s (worker that failed to load, stream that hangs): poll meanwhile.
+                watch = setTimeout(startPoll, 4000);
+                if (!direct) { subUrl = url; hub.sub(url, onHub); return; }
+                if (!window.EventSource) { startPoll(); return; }
+                es = new EventSource(url);
+                es.onopen = () => stopPoll();
+                es.onmessage = ev => doc(ev.data);
+                es.onerror = () => {
+                    startPoll();
+                    // CLOSED = refused (401, 403, 503…): EventSource will not retry by itself.
+                    if (es && es.readyState === EventSource.CLOSED) {
+                        close();
+                        clearTimeout(retry);
+                        retry = setTimeout(open, 30000);
+                    }
+                };
+            }
+            function onVis() {
+                if (document.hidden) { close(); stopPoll(); }
+                else open();
+            }
+            function onShow(e) { if (e.persisted) open(); }   // back from the page cache
+            document.addEventListener('visibilitychange', onVis);
+            window.addEventListener('pageshow', onShow);
+            open();
+            return {
+                stop() {
+                    stopped = true; close(); stopPoll(); clearTimeout(retry);
+                    document.removeEventListener('visibilitychange', onVis);
+                    window.removeEventListener('pageshow', onShow);
+                },
+                setUrl(u) { url = u; open(); },
+            };
         };
 
         window.MXLTable = (function() {
@@ -1019,6 +1121,61 @@
 
     <main id="contenu">
     {% if current_user %}
+    {# Mise en service (static/js/setup_guide.js) : la liste MESURÉE de ce qui reste à faire,
+       ouverte à la fin de l'assistant et gardée à portée sur chaque page jusqu'à ce qu'un
+       administrateur la ferme. Les gestes de l'assistant sont des liens : sans ce bandeau, le
+       premier lien suivi faisait perdre la liste (testeur, 2026-12-06). #}
+    {% if setup_guide_open and has_perm('settings.edit') %}
+    <div id="sg-banner" class="updw-banner" role="status">
+        <span>{{ _('wiz.guide.banner') }}</span>
+        <button type="button" class="btn btn-blue" data-sg-open>{{ _('wiz.guide.open') }}</button>
+    </div>
+    <dialog id="sg-dlg" class="modal-card sg-dlg" aria-labelledby="sg-dlg-t">
+        <div class="modal-head">
+            <h2 id="sg-dlg-t" style="margin:0">{{ _('wiz.guide.title') }}</h2>
+            <button type="button" class="btn" data-sg-hide>{{ _('wiz.guide.hide') }}</button>
+        </div>
+        <div class="wiz-note">
+            <strong>{{ _('wiz.done.next_title') }}</strong>
+            <div id="sg-gestures" class="meta">{{ _('settings.loading') }}</div>
+        </div>
+        <div class="wiz-note">
+            <strong>{{ _('wiz.done.settings_title') }}</strong>
+            <div id="sg-settings"></div>
+        </div>
+        <p class="meta">{{ _('wiz.guide.close_hint') }}</p>
+        <div class="row" style="justify-content:flex-end; gap:var(--space-2)">
+            <a class="btn" href="/aide#installation">{{ _('wiz.done.settings_link') }}</a>
+            <button type="button" class="btn" data-sg-close>{{ _('wiz.guide.close') }}</button>
+        </div>
+    </dialog>
+    <script src="/static/js/setup_guide.js?v={{ asset_v('js/setup_guide.js') }}"></script>
+    <script>
+    (function() {
+        const dlg = document.getElementById('sg-dlg');
+        // Measured on EACH opening: the list shrinks as gestures get done, which is the point.
+        async function ouvrir() {
+            document.getElementById('sg-settings').innerHTML = SetupGuide.settingsHtml();
+            if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', '');
+            const zone = document.getElementById('sg-gestures');
+            zone.innerHTML = SetupGuide.gesturesHtml(await SetupGuide.load());
+            zone.classList.remove('meta');
+        }
+        document.addEventListener('click', async (e) => {
+            if (e.target.closest('[data-sg-open]')) ouvrir();
+            if (e.target.closest('[data-sg-hide]')) dlg.close();
+            if (!e.target.closest('[data-sg-close]')) return;
+            if (!confirm(window.t('wiz.guide.close_confirm'))) return;
+            try {
+                const r = await fetch('/api/setup/guide/close', { method: 'POST' });
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+            } catch (err) { alert(window.t('wiz.guide.close_failed') + ' ' + err.message); return; }
+            dlg.close();
+            document.getElementById('sg-banner').remove();
+        });
+    })();
+    </script>
+    {% endif %}
     {# Veille des mises à jour (app/update_watch.py) : bandeau et fenêtre, pour les administrateurs
        seulement — `/api/update/notice` ne rend rien aux autres. Rien n'est installé d'ici. #}
     <div id="updw-banner" class="updw-banner" role="status" hidden>
@@ -1558,11 +1715,11 @@
         }
 
         // Monitore la sortie d'un container par son vmid : récupère ses sorties vidéo
-        // via /api/home/summary. 1 sortie → envoi direct ; plusieurs (bus mixer) → sélecteur persistant.
+        // via /api/topology. 1 sortie → envoi direct ; plusieurs (bus mixer) → sélecteur persistant.
         async function monitorVmid(vmid) {
             open();
             try {
-                const j = await (await fetch('/api/home/summary')).json();
+                const j = await (await fetch('/api/topology')).json();
                 const node = ((j.topology || {}).nodes || []).find(n => n.vmid === vmid);
                 if (!node) { clearSources(); showMsg(window.t('js.monitor.not_found')); return; }
                 const outs = (node.produces || []).filter(p => p.kind === 'video' && p.shm);

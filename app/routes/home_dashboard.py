@@ -687,166 +687,9 @@ def _projects_overview(topo_nodes, producers, consumers):
     return out_nodes, out_prod, out_cons
 
 
-@bp.route("/api/home/summary", methods=["GET"])
-@require_global_access
-def api_home_summary():
-    """Agrège l'état système pour la home dashboard. Une seule requête → tout."""
-    from . import _eff_node_id
-    from .. import settings as st
-    from services import nmos as _nmos
-    from collections import Counter
-
-    # PTP — AGRÉGÉ sur tous les nœuds PTP-activés (cohérence multi-nœuds). Dernier relevé du
-    # sampler (ptp.cached_status), JAMAIS de status() live ici : cette route est pollée (home,
-    # multiview, câbles) et un status() = jusqu'à 5 commandes SSH séquentielles (~1 s, 40 s si
-    # hôte injoignable). Au boot (sampler pas encore passé) les champs restent aux défauts.
-    # enabled=False → le front masque entièrement la pastille.
-    from .. import ptp as _ptp
-    _ptp_ref_nid = _eff_node_id()
-    _ptp_nodes = []   # [(nid, status_dict)] des nœuds PTP-activés
-    for _n in (db_get_nodes() or []):
-        try:
-            if st.setting_for("ptp_enabled", _n["id"]):
-                _ptp_nodes.append((_n["id"], _ptp.cached_status(_n["id"]) or {}))
-        except Exception:
-            pass
-    # Repli mono-box (table nodes vide / transition 1 nœud) : comportement nœud unique d'origine.
-    if not _ptp_nodes and st.setting_for("ptp_enabled", _ptp_ref_nid):
-        _ptp_nodes.append((_ptp_ref_nid, _ptp.cached_status(_ptp_ref_nid) or {}))
-    ptp_info = {"enabled": bool(_ptp_nodes), "locked": False, "port_state": None,
-                "offset_ns": None, "grandmaster_id": None,
-                "nodes_ptp": len(_ptp_nodes), "nodes_locked": 0}
-    if _ptp_nodes:
-        # Critère = ptp.clock_ok (synchro au GM), PAS `locked` brut : sur un nœud full-PF DPDK
-        # `locked` est le verrou servo STRICT de libmtl, resté False sur E810 alors que l'offset au
-        # GM tient la nanoseconde → la pastille d'accueil passait en warning à tort.
-        _locked = [_ptp.clock_ok(s) for _, s in _ptp_nodes]
-        ptp_info["nodes_locked"] = sum(_locked)
-        ptp_info["locked"] = all(_locked)   # verrouillé seulement si TOUS les nœuds le sont
-        _offs = [s.get("offset_ns") for _, s in _ptp_nodes if s.get("offset_ns") is not None]
-        if _offs:
-            ptp_info["offset_ns"] = max(_offs, key=lambda o: abs(o))  # pire offset absolu
-        _ref = next((s for nid, s in _ptp_nodes if nid == _ptp_ref_nid), _ptp_nodes[0][1])
-        ptp_info["port_state"] = _ref.get("port_state")
-        ptp_info["grandmaster_id"] = _ref.get("grandmaster_id")
-
-    # Containers + ventilation par type
-    from .. import io2110_flows as _iof
-    containers = db_get_containers()
-    running = sum(1 for c in containers if c.get("status") == "running")
-    by_type = Counter()
-    multiview_count = 0
-    # Comptes RX/TX agrégés des moteurs 2110_io (bi-rôle) : le moteur compte comme 1 conteneur
-    # en section « Sources », mais il porte N RX *et* M TX. On agrège les FLUX vidéo ACTIFS pour
-    # alimenter le schéma pipeline (Sources = Rx 2110, Destinations = Tx 2110).
-    io_rx_v = io_rx_a = io_tx_v = io_tx_a = 0
-    io_rx_eng = io_tx_eng = 0   # nb de MOTEURS ayant respectivement du RX / du TX vidéo actif
-    io_engines = io_verbose = 0  # moteurs 2110_io : total / en log verbeux (params.mtl_log_level ≠ warning)
-    for c in containers:
-        dc = c.get("deploy_config")
-        try: dc = json.loads(dc) if isinstance(dc, str) else dc
-        except Exception: dc = None
-        if dc and dc.get("type"):
-            by_type[dc["type"]] += 1
-            if dc["type"] == "multiview":
-                multiview_count += 1
-            if dc["type"] == "2110_io":
-                _p = dc.get("params") or {}
-                io_engines += 1
-                # Niveau de log EFFECTIF du moteur (tracé au déploiement, cf. docker_driver). Absent =
-                # moteur déployé avant la feature (assimilé warning pour ne pas fausse-alarmer). Sont
-                # VERBEUX (dump de stats périodique → hoquet) les niveaux plus bavards que warning :
-                # debug/info/notice. warning/err/crit sont silencieux (pas de hoquet).
-                if str(_p.get("mtl_log_level") or "warning").lower() in ("debug", "info", "notice"):
-                    io_verbose += 1
-                try:
-                    _rxf = _iof.active_flows(_p, "rx")
-                    _txf = _iof.active_flows(_p, "tx")
-                    _v_rx = sum(1 for f in _rxf if f.get("essence") == "video")
-                    _v_tx = sum(1 for f in _txf if f.get("essence") == "video")
-                    io_rx_v += _v_rx
-                    io_rx_a += sum(1 for f in _rxf if f.get("essence") == "audio")
-                    io_tx_v += _v_tx
-                    io_tx_a += sum(1 for f in _txf if f.get("essence") == "audio")
-                    if _v_rx: io_rx_eng += 1   # ce moteur a un rôle de source
-                    if _v_tx: io_tx_eng += 1   # ce moteur a un rôle de destination
-                except Exception:
-                    pass
-    io2110_counts = {"rx_video": io_rx_v, "rx_audio": io_rx_a,
-                     "tx_video": io_tx_v, "tx_audio": io_tx_a,
-                     "rx_engines": io_rx_eng, "tx_engines": io_tx_eng}
-    # Voyant « log moteur verbeux » : le réglage courant (intention) + l'état RÉEL des moteurs
-    # tournants (params.mtl_log_level tracé au déploiement). Le voyant s'allume si l'un OU l'autre
-    # n'est pas "warning" (cf. renderHealth côté home.html). ≥ INFO = dump de stats périodique de
-    # libmtl → micro-hoquet de cadence + log volumineux (diagnostic ponctuel seulement).
-    from .. import settings as _settings_mod
-    _mtl_lvl = str(_settings_mod.get("mtl_log_level") or "warning").lower()
-    mtl_log_info = {"setting": _mtl_lvl,
-                    "setting_verbose": _mtl_lvl in ("debug", "info", "notice"),
-                    "engines": io_engines, "verbose_engines": io_verbose}
-
-    # NMOS : ventiler par format
-    with _nmos._lock:
-        recv_list = list(_nmos._receivers.values())
-        send_list = list(_nmos._senders.values())
-        recv_subscribed = sum(1 for r in recv_list
-                              if (r.get("subscription") or {}).get("active"))
-    recv_video = sum(1 for r in recv_list if r.get("format") == "urn:x-nmos:format:video")
-    recv_audio = sum(1 for r in recv_list if r.get("format") == "urn:x-nmos:format:audio")
-    # Senders : on compte directement les NMOS Senders exposés (vidéo vs audio par format de leur flow)
-    send_video = sum(1 for s in send_list
-                     if _nmos._flows.get(s.get("flow_id") or "", {}).get("format") == "urn:x-nmos:format:video")
-    send_audio = sum(1 for s in send_list
-                     if _nmos._flows.get(s.get("flow_id") or "", {}).get("format") == "urn:x-nmos:format:audio")
-
-    # Flux MXL = nombre de shms /dev/shm/* écrits par les pipelines vidéo (count
-    # depuis les containers qui ont un script vidéo déployé). Approximation rapide :
-    # un container avec dc.type in {receiver, audio_receiver, multiview} écrit
-    # au moins 1 shm.
-    from .. import plugins as _plugins
-    mxl_flows = 0
-    for c in containers:
-        dc = c.get("deploy_config")
-        try: dc = json.loads(dc) if isinstance(dc, str) else dc
-        except Exception: dc = None
-        if not dc: continue
-        t = dc.get("type")
-        p = dc.get("params") or {}
-        h = _plugins.get_hook(t, "produced_flow_count") if t else None
-        if h:
-            mxl_flows += (h(p, {}) or 0)
-
-    # mDNS + Ember+
-    mdns_active = False
-    try:
-        mdns_active = bool(_nmos._state.get("mdns_active"))
-    except Exception:
-        pass
-
-    # (Le badge SR-IOV/pool VF a été retiré : modèle full-Docker = PF en AF-XDP, pas de VF.)
-
-    # Alertes récentes — SAILLANTES, pas « les 5 dernières » (cf. _alertes_saillantes).
-    # Le regroupement se fait en SQL : cette route est pollée toutes les 2 s et matérialiser
-    # 1000 lignes complètes en Python à chaque passe en avait fait le 1er poste de CPU du
-    # contrôleur. Et le total est un vrai COUNT : `len()` d'une fenêtre plafonnée à 1000
-    # annonçait « 1000 alerte(s) au total » sur une base qui en garde 10 000.
-    from ..database import db_alertes_groupees, db_alerts_count
-    alerts_total = db_alerts_count()
-    # Le regroupement travaille sur `message` (forme canonique, indépendante du lecteur) ; le
-    # rendu vient APRÈS, sur les 5 lignes retenues seulement — regrouper sur du texte traduit
-    # ferait dépendre le dédoublonnage de la langue de celui qui regarde.
-    from ..i18n import rendre_alertes
-    # ── Accueil = ÉTAT, pas historique ────────────────────────────────────────────────
-    # Ce bandeau montrait les 5 alertes les plus SAILLANTES (gravité d'abord) parmi les 1000
-    # dernières : une erreur close depuis trois jours y restait en tête indéfiniment, sous un
-    # en-tête « SYSTÈME OK ». Mesuré le 2026-08-30 : 5 erreurs rouges affichées alors qu'AUCUN
-    # épisode de niveau erreur n'était actif. L'exploitant ne pouvait pas distinguer une panne
-    # vivante d'une cicatrice, et finissait par ne plus lire la zone.
-    # Désormais : seulement ce qui est EN COURS. L'historique complet vit dans Monitoring →
-    # Journaux, qui a les filtres et l'export pour ça.
-    alerts_recent = rendre_alertes(_en_cours_seulement(
-        _saillantes_depuis_groupes(db_alertes_groupees(1000), 40)))[:5]
-
+def _build_topology(containers, view=""):
+    """Topology of the Cables page: nodes, edges and filter lists. Shared by the home summary
+    and /api/topology, which computes nothing else."""
     # Topologie pipeline : nodes par container + edges shm producteur → consommateur
     # Chaque port (produces/consumes) porte son kind 'video' ou 'audio' pour
     # colorer les arêtes et les pastilles côté front.
@@ -1194,7 +1037,7 @@ def api_home_summary():
     # Chaque projet est replié en UN module boîte noire : ses containers disparaissent,
     # le module n'expose que les PORTS (sources consommées / destinations publiées).
     # Les échanges inter-projets et hors-projet restent visibles ; l'intérieur, non.
-    if (request.args.get("view") or "") == "projects":
+    if view == "projects":
         topo_nodes, producers, consumers = _projects_overview(topo_nodes, producers, consumers)
     else:
         topo_nodes, consumers = _project_port_nodes(topo_nodes, consumers, containers, producers)
@@ -1594,6 +1437,330 @@ def api_home_summary():
         for port in n["produces"]:
             port["free"] = port["shm"] not in consumed_shms
 
+    # Listes pour les filtres de la page Câbles : seuls les projets/nœuds RÉELLEMENT présents
+    # parmi les nœuds de topologie (évite de proposer des entrées vides).
+    _all_projects = db_get_projects()
+    _proj_names = {p["id"]: p["name"] for p in _all_projects}
+    # `project_ids` : TOUS les projets dont la carte est membre — rattachement direct OU snapshot
+    # (même définition que la frontière du projet, `member_project_ids`). Le filtre ne lisait que
+    # `project_id` (rattachement direct) : l'intérieur d'AtelierTest montrait 4 conteneurs sur 6,
+    # et les câbles du mélangeur partaient de decklink-io et player… invisibles.
+    from .. import project_ports as _pp_members
+    _members_cache = {}
+    for n in topo_nodes:
+        v = n.get("vmid")
+        if isinstance(v, int) and v > 0:
+            if v not in _members_cache:
+                try:
+                    _members_cache[v] = _pp_members.member_project_ids(v, _all_projects)
+                except Exception:                                          # noqa: BLE001
+                    _members_cache[v] = set()
+            n["project_ids"] = sorted(_members_cache[v] | ({n["project_id"]} if n.get("project_id") else set()))
+        else:
+            n["project_ids"] = [n["project_id"]] if n.get("project_id") else []
+    _f_proj_ids = sorted({pid for n in topo_nodes for pid in n.get("project_ids") or []})
+    _f_node_ids = {n.get("node_id") for n in topo_nodes}
+    cable_filters = {
+        "projects": [{"id": pid, "name": _proj_names.get(pid, f"#{pid}")} for pid in _f_proj_ids],
+        "nodes": [{"id": nid, "name": _node_label_for(nid)}
+                  for nid in sorted(_f_node_ids, key=lambda x: (x is not None, x))],
+    }
+
+    return topo_nodes, topo_edges, cable_filters
+
+
+def _build_attention(containers, topo_nodes):
+    """Live attention points (Monitoring panel) and the pyramid KPI they read."""
+    # ─── Points d'attention (état LIVE) ──────────────────────────────────────────────────────
+    # Anomalies opérationnelles de FLUX/CONFIG, lues des caches LIVE (rx/tx_stalled_cache, conflits
+    # multicast, KPI pyramide) — PAS du journal d'alertes, qui n'émet qu'au franchissement et ne
+    # refléterait pas une panne persistante. Alimente le panneau « Points d'attention » du
+    # Monitoring. N'affecte PAS la pastille « Système » (qui reste infra, cf. cluster.health).
+    from ..metrics import rx_stalled_cache as _rx_stalled, tx_stalled_cache as _tx_stalled
+    _host_by_vmid = {tn["vmid"]: tn.get("hostname") for tn in topo_nodes if tn.get("vmid") is not None}
+    attention = []
+    for _cache, _kind in ((_rx_stalled, "rx_stall"), (_tx_stalled, "tx_stall")):
+        for _vmid, _slots in (_cache or {}).items():
+            _bad = sorted(i for i, _stl in (_slots or {}).items() if _stl)
+            if _bad:
+                attention.append({"severity": "warning", "kind": _kind, "vmid": _vmid,
+                                  "host": _host_by_vmid.get(_vmid), "count": len(_bad),
+                                  "slots": _bad})
+    # Conteneur INJOIGNABLE (statut `unreachable`, cf. metrics) : son agent ne répond plus alors
+    # qu'il tourne toujours. C'est le cas qui a produit l'incident des multiviews « à 49,8 fps » —
+    # il n'apparaissait NULLE PART en état live, seulement dans le journal d'alertes où il se
+    # noyait. Sévérité `error` : contrairement à un flux qui décroche, on ne peut plus RIEN piloter.
+    for _c in containers:
+        if (_c.get("status") or _c.get("statut")) != "unreachable":
+            continue
+        attention.append({"severity": "error", "kind": "unreachable", "vmid": _c.get("vmid"),
+                          "host": _c.get("hostname"), "node_id": _c.get("node_id"), "count": 1})
+
+    # Registre NMOS lu UNE fois pour les deux constats multicast qui suivent (conflits + plages
+    # épuisées). Ils le relisaient chacun de leur côté : deux scans + re-parse JSON de toutes les
+    # ressources par requête, sur une route pollée toutes les 2 s.
+    try:
+        from ..allocations import _registry_transports as _reg_tr
+        _transports = _reg_tr()
+    except Exception:                                                      # noqa: BLE001
+        _transports = None
+    try:
+        from ..allocations import multicast_conflicts as _mc_conf
+        _mc = _mc_conf(_transports) or []
+        if _mc:
+            attention.append({"severity": "warning", "kind": "mcast",
+                              "count": len(_mc), "items": sorted(_mc)[:8]})
+    except Exception:
+        pass
+    try:
+        from ..allocations import plages_epuisees as _pl_ep
+        _ep = _pl_ep(_transports) or []
+        if _ep:
+            attention.append({"severity": "error", "kind": "mcast_range_exhausted", "count": len(_ep),
+                              "items": [{"label": r.get("label") or r["base_ip"], "scope": r["scope"]}
+                                        for r in _ep][:8]})
+    except Exception:
+        pass
+    _pyr = _pyramide_kpi()
+    if _pyr and ((_pyr.get("orphans") or 0) or (_pyr.get("unmet") or 0)):
+        attention.append({"severity": "warning", "kind": "pyramide",
+                          "orphans": _pyr.get("orphans") or 0, "unmet": _pyr.get("unmet") or 0})
+    # Conteneurs orphelins sur les nœuds (réconciliation DB↔réalité, audit B2) : une entrée
+    # PAR orphelin — le panneau Monitoring offre l'action « Détruire » (perm containers.delete).
+    try:
+        from ..fleet_status import orphans_actuels as _orph
+        for _o in _orph():
+            attention.append({"severity": "warning", "kind": "orphan_container", **_o})
+    except Exception:
+        pass
+    _annoter_anciennete(attention)
+    return attention, _pyr
+
+
+@bp.route("/api/topology", methods=["GET"])
+@require_global_access
+def api_topology():
+    """Topology and its filters, nothing else; `?attention=1` adds the live attention points.
+
+    Cables (every 2 s), Monitoring (every 5 s), the monitor popup and the panel editor polled
+    /api/home/summary for this alone and threw away PTP, NMOS, alerts, stats and cluster. Alert
+    grouping alone was 31 % of that route (py-spy on the controller, 2026-12-04)."""
+    return jsonify(_topology_doc(request.args.get("view") or "", request.args.get("attention") == "1"))
+
+
+def _topology_doc(view, attention):
+    containers = db_get_containers()
+    topo_nodes, topo_edges, cable_filters = _build_topology(containers, view)
+    out = {"topology": {"nodes": topo_nodes, "edges": topo_edges}, "cable_filters": cable_filters}
+    if attention:
+        out["attention"] = _build_attention(containers, topo_nodes)[0]
+    return out
+
+
+@bp.route("/api/topology/stream", methods=["GET"])
+@require_global_access
+def api_topology_stream():
+    """/api/topology pushed (server-sent events): computed ONCE for all open screens, every 2 s
+    and right after a configuration write, sent only when it changed (app/live_topics.py)."""
+    from flask import current_app
+    from .. import live_topics
+    view = "projects" if request.args.get("view") == "projects" else ""
+    attention = request.args.get("attention") == "1"
+    app = current_app._get_current_object()
+
+    def compute():
+        with app.app_context():
+            return app.json.dumps(_topology_doc(view, attention)).encode()
+
+    return live_topics.serve(live_topics.topic(
+        "topology:%s:%s" % (view or "flat", "attention" if attention else "plain"), compute, 2.0))
+
+
+@bp.route("/api/home/summary/stream", methods=["GET"])
+@require_global_access
+def api_home_summary_stream():
+    """/api/home/summary pushed (server-sent events): ONE computation every 2 s for every open home
+    screen, instead of one per screen (app/live_topics.py). The summary depends on no user, only
+    on the language its alerts are rendered in: one topic per language. The topic thread runs
+    the view itself in a neutral request context with that language forced (`g.lang_forcee`)."""
+    from flask import current_app, g
+    from .. import live_topics
+    from ..i18n import current_lang
+    lang = current_lang()
+    app = current_app._get_current_object()
+    view = api_home_summary.__wrapped__     # without the rights check: done by THIS view, above
+
+    def compute():
+        with app.test_request_context("/api/home/summary"):
+            g.lang_forcee = lang
+            return view().get_data()
+
+    return live_topics.serve(live_topics.topic("summary:%s" % lang, compute, 2.0))
+
+
+@bp.route("/api/home/summary", methods=["GET"])
+@require_global_access
+def api_home_summary():
+    """Agrège l'état système pour la home dashboard. Une seule requête → tout."""
+    from . import _eff_node_id
+    from .. import settings as st
+    from services import nmos as _nmos
+    from collections import Counter
+
+    # PTP — AGRÉGÉ sur tous les nœuds PTP-activés (cohérence multi-nœuds). Dernier relevé du
+    # sampler (ptp.cached_status), JAMAIS de status() live ici : cette route est pollée (home,
+    # multiview, câbles) et un status() = jusqu'à 5 commandes SSH séquentielles (~1 s, 40 s si
+    # hôte injoignable). Au boot (sampler pas encore passé) les champs restent aux défauts.
+    # enabled=False → le front masque entièrement la pastille.
+    from .. import ptp as _ptp
+    _ptp_ref_nid = _eff_node_id()
+    _ptp_nodes = []   # [(nid, status_dict)] des nœuds PTP-activés
+    for _n in (db_get_nodes() or []):
+        try:
+            if st.setting_for("ptp_enabled", _n["id"]):
+                _ptp_nodes.append((_n["id"], _ptp.cached_status(_n["id"]) or {}))
+        except Exception:
+            pass
+    # Repli mono-box (table nodes vide / transition 1 nœud) : comportement nœud unique d'origine.
+    if not _ptp_nodes and st.setting_for("ptp_enabled", _ptp_ref_nid):
+        _ptp_nodes.append((_ptp_ref_nid, _ptp.cached_status(_ptp_ref_nid) or {}))
+    ptp_info = {"enabled": bool(_ptp_nodes), "locked": False, "port_state": None,
+                "offset_ns": None, "grandmaster_id": None,
+                "nodes_ptp": len(_ptp_nodes), "nodes_locked": 0}
+    if _ptp_nodes:
+        # Critère = ptp.clock_ok (synchro au GM), PAS `locked` brut : sur un nœud full-PF DPDK
+        # `locked` est le verrou servo STRICT de libmtl, resté False sur E810 alors que l'offset au
+        # GM tient la nanoseconde → la pastille d'accueil passait en warning à tort.
+        _locked = [_ptp.clock_ok(s) for _, s in _ptp_nodes]
+        ptp_info["nodes_locked"] = sum(_locked)
+        ptp_info["locked"] = all(_locked)   # verrouillé seulement si TOUS les nœuds le sont
+        _offs = [s.get("offset_ns") for _, s in _ptp_nodes if s.get("offset_ns") is not None]
+        if _offs:
+            ptp_info["offset_ns"] = max(_offs, key=lambda o: abs(o))  # pire offset absolu
+        _ref = next((s for nid, s in _ptp_nodes if nid == _ptp_ref_nid), _ptp_nodes[0][1])
+        ptp_info["port_state"] = _ref.get("port_state")
+        ptp_info["grandmaster_id"] = _ref.get("grandmaster_id")
+
+    # Containers + ventilation par type
+    from .. import io2110_flows as _iof
+    containers = db_get_containers()
+    running = sum(1 for c in containers if c.get("status") == "running")
+    by_type = Counter()
+    multiview_count = 0
+    # Comptes RX/TX agrégés des moteurs 2110_io (bi-rôle) : le moteur compte comme 1 conteneur
+    # en section « Sources », mais il porte N RX *et* M TX. On agrège les FLUX vidéo ACTIFS pour
+    # alimenter le schéma pipeline (Sources = Rx 2110, Destinations = Tx 2110).
+    io_rx_v = io_rx_a = io_tx_v = io_tx_a = 0
+    io_rx_eng = io_tx_eng = 0   # nb de MOTEURS ayant respectivement du RX / du TX vidéo actif
+    io_engines = io_verbose = 0  # moteurs 2110_io : total / en log verbeux (params.mtl_log_level ≠ warning)
+    for c in containers:
+        dc = c.get("deploy_config")
+        try: dc = json.loads(dc) if isinstance(dc, str) else dc
+        except Exception: dc = None
+        if dc and dc.get("type"):
+            by_type[dc["type"]] += 1
+            if dc["type"] == "multiview":
+                multiview_count += 1
+            if dc["type"] == "2110_io":
+                _p = dc.get("params") or {}
+                io_engines += 1
+                # Niveau de log EFFECTIF du moteur (tracé au déploiement, cf. docker_driver). Absent =
+                # moteur déployé avant la feature (assimilé warning pour ne pas fausse-alarmer). Sont
+                # VERBEUX (dump de stats périodique → hoquet) les niveaux plus bavards que warning :
+                # debug/info/notice. warning/err/crit sont silencieux (pas de hoquet).
+                if str(_p.get("mtl_log_level") or "warning").lower() in ("debug", "info", "notice"):
+                    io_verbose += 1
+                try:
+                    _rxf = _iof.active_flows(_p, "rx")
+                    _txf = _iof.active_flows(_p, "tx")
+                    _v_rx = sum(1 for f in _rxf if f.get("essence") == "video")
+                    _v_tx = sum(1 for f in _txf if f.get("essence") == "video")
+                    io_rx_v += _v_rx
+                    io_rx_a += sum(1 for f in _rxf if f.get("essence") == "audio")
+                    io_tx_v += _v_tx
+                    io_tx_a += sum(1 for f in _txf if f.get("essence") == "audio")
+                    if _v_rx: io_rx_eng += 1   # ce moteur a un rôle de source
+                    if _v_tx: io_tx_eng += 1   # ce moteur a un rôle de destination
+                except Exception:
+                    pass
+    io2110_counts = {"rx_video": io_rx_v, "rx_audio": io_rx_a,
+                     "tx_video": io_tx_v, "tx_audio": io_tx_a,
+                     "rx_engines": io_rx_eng, "tx_engines": io_tx_eng}
+    # Voyant « log moteur verbeux » : le réglage courant (intention) + l'état RÉEL des moteurs
+    # tournants (params.mtl_log_level tracé au déploiement). Le voyant s'allume si l'un OU l'autre
+    # n'est pas "warning" (cf. renderHealth côté home.html). ≥ INFO = dump de stats périodique de
+    # libmtl → micro-hoquet de cadence + log volumineux (diagnostic ponctuel seulement).
+    from .. import settings as _settings_mod
+    _mtl_lvl = str(_settings_mod.get("mtl_log_level") or "warning").lower()
+    mtl_log_info = {"setting": _mtl_lvl,
+                    "setting_verbose": _mtl_lvl in ("debug", "info", "notice"),
+                    "engines": io_engines, "verbose_engines": io_verbose}
+
+    # NMOS : ventiler par format
+    with _nmos._lock:
+        recv_list = list(_nmos._receivers.values())
+        send_list = list(_nmos._senders.values())
+        recv_subscribed = sum(1 for r in recv_list
+                              if (r.get("subscription") or {}).get("active"))
+    recv_video = sum(1 for r in recv_list if r.get("format") == "urn:x-nmos:format:video")
+    recv_audio = sum(1 for r in recv_list if r.get("format") == "urn:x-nmos:format:audio")
+    # Senders : on compte directement les NMOS Senders exposés (vidéo vs audio par format de leur flow)
+    send_video = sum(1 for s in send_list
+                     if _nmos._flows.get(s.get("flow_id") or "", {}).get("format") == "urn:x-nmos:format:video")
+    send_audio = sum(1 for s in send_list
+                     if _nmos._flows.get(s.get("flow_id") or "", {}).get("format") == "urn:x-nmos:format:audio")
+
+    # Flux MXL = nombre de shms /dev/shm/* écrits par les pipelines vidéo (count
+    # depuis les containers qui ont un script vidéo déployé). Approximation rapide :
+    # un container avec dc.type in {receiver, audio_receiver, multiview} écrit
+    # au moins 1 shm.
+    from .. import plugins as _plugins
+    mxl_flows = 0
+    for c in containers:
+        dc = c.get("deploy_config")
+        try: dc = json.loads(dc) if isinstance(dc, str) else dc
+        except Exception: dc = None
+        if not dc: continue
+        t = dc.get("type")
+        p = dc.get("params") or {}
+        h = _plugins.get_hook(t, "produced_flow_count") if t else None
+        if h:
+            mxl_flows += (h(p, {}) or 0)
+
+    # mDNS + Ember+
+    mdns_active = False
+    try:
+        mdns_active = bool(_nmos._state.get("mdns_active"))
+    except Exception:
+        pass
+
+    # (Le badge SR-IOV/pool VF a été retiré : modèle full-Docker = PF en AF-XDP, pas de VF.)
+
+    # Alertes récentes — SAILLANTES, pas « les 5 dernières » (cf. _alertes_saillantes).
+    # Le regroupement se fait en SQL : cette route est pollée toutes les 2 s et matérialiser
+    # 1000 lignes complètes en Python à chaque passe en avait fait le 1er poste de CPU du
+    # contrôleur. Et le total est un vrai COUNT : `len()` d'une fenêtre plafonnée à 1000
+    # annonçait « 1000 alerte(s) au total » sur une base qui en garde 10 000.
+    from ..database import db_alertes_groupees, db_alerts_count
+    alerts_total = db_alerts_count()
+    # Le regroupement travaille sur `message` (forme canonique, indépendante du lecteur) ; le
+    # rendu vient APRÈS, sur les 5 lignes retenues seulement — regrouper sur du texte traduit
+    # ferait dépendre le dédoublonnage de la langue de celui qui regarde.
+    from ..i18n import rendre_alertes
+    # ── Accueil = ÉTAT, pas historique ────────────────────────────────────────────────
+    # Ce bandeau montrait les 5 alertes les plus SAILLANTES (gravité d'abord) parmi les 1000
+    # dernières : une erreur close depuis trois jours y restait en tête indéfiniment, sous un
+    # en-tête « SYSTÈME OK ». Mesuré le 2026-08-30 : 5 erreurs rouges affichées alors qu'AUCUN
+    # épisode de niveau erreur n'était actif. L'exploitant ne pouvait pas distinguer une panne
+    # vivante d'une cicatrice, et finissait par ne plus lire la zone.
+    # Désormais : seulement ce qui est EN COURS. L'historique complet vit dans Monitoring →
+    # Journaux, qui a les filtres et l'export pour ça.
+    alerts_recent = rendre_alertes(_en_cours_seulement(
+        _saillantes_depuis_groupes(db_alertes_groupees(1000), 40)))[:5]
+
+    topo_nodes, topo_edges, cable_filters = _build_topology(
+        containers, request.args.get("view") or "")
+
     # Raccourcis : top 3 projets et top 3 snapshots de câblage les plus récents
     try:
         recent_projects = db_get_projects()[:3]
@@ -1800,98 +1967,7 @@ def api_home_summary():
         "rdma": _rdma,
     }
 
-    # Listes pour les filtres de la page Câbles : seuls les projets/nœuds RÉELLEMENT présents
-    # parmi les nœuds de topologie (évite de proposer des entrées vides).
-    _all_projects = db_get_projects()
-    _proj_names = {p["id"]: p["name"] for p in _all_projects}
-    # `project_ids` : TOUS les projets dont la carte est membre — rattachement direct OU snapshot
-    # (même définition que la frontière du projet, `member_project_ids`). Le filtre ne lisait que
-    # `project_id` (rattachement direct) : l'intérieur d'AtelierTest montrait 4 conteneurs sur 6,
-    # et les câbles du mélangeur partaient de decklink-io et player… invisibles.
-    from .. import project_ports as _pp_members
-    _members_cache = {}
-    for n in topo_nodes:
-        v = n.get("vmid")
-        if isinstance(v, int) and v > 0:
-            if v not in _members_cache:
-                try:
-                    _members_cache[v] = _pp_members.member_project_ids(v, _all_projects)
-                except Exception:                                          # noqa: BLE001
-                    _members_cache[v] = set()
-            n["project_ids"] = sorted(_members_cache[v] | ({n["project_id"]} if n.get("project_id") else set()))
-        else:
-            n["project_ids"] = [n["project_id"]] if n.get("project_id") else []
-    _f_proj_ids = sorted({pid for n in topo_nodes for pid in n.get("project_ids") or []})
-    _f_node_ids = {n.get("node_id") for n in topo_nodes}
-    cable_filters = {
-        "projects": [{"id": pid, "name": _proj_names.get(pid, f"#{pid}")} for pid in _f_proj_ids],
-        "nodes": [{"id": nid, "name": _node_label_for(nid)}
-                  for nid in sorted(_f_node_ids, key=lambda x: (x is not None, x))],
-    }
-
-    # ─── Points d'attention (état LIVE) ──────────────────────────────────────────────────────
-    # Anomalies opérationnelles de FLUX/CONFIG, lues des caches LIVE (rx/tx_stalled_cache, conflits
-    # multicast, KPI pyramide) — PAS du journal d'alertes, qui n'émet qu'au franchissement et ne
-    # refléterait pas une panne persistante. Alimente le panneau « Points d'attention » du
-    # Monitoring. N'affecte PAS la pastille « Système » (qui reste infra, cf. cluster.health).
-    from ..metrics import rx_stalled_cache as _rx_stalled, tx_stalled_cache as _tx_stalled
-    _host_by_vmid = {tn["vmid"]: tn.get("hostname") for tn in topo_nodes if tn.get("vmid") is not None}
-    attention = []
-    for _cache, _kind in ((_rx_stalled, "rx_stall"), (_tx_stalled, "tx_stall")):
-        for _vmid, _slots in (_cache or {}).items():
-            _bad = sorted(i for i, _stl in (_slots or {}).items() if _stl)
-            if _bad:
-                attention.append({"severity": "warning", "kind": _kind, "vmid": _vmid,
-                                  "host": _host_by_vmid.get(_vmid), "count": len(_bad),
-                                  "slots": _bad})
-    # Conteneur INJOIGNABLE (statut `unreachable`, cf. metrics) : son agent ne répond plus alors
-    # qu'il tourne toujours. C'est le cas qui a produit l'incident des multiviews « à 49,8 fps » —
-    # il n'apparaissait NULLE PART en état live, seulement dans le journal d'alertes où il se
-    # noyait. Sévérité `error` : contrairement à un flux qui décroche, on ne peut plus RIEN piloter.
-    for _c in containers:
-        if (_c.get("status") or _c.get("statut")) != "unreachable":
-            continue
-        attention.append({"severity": "error", "kind": "unreachable", "vmid": _c.get("vmid"),
-                          "host": _c.get("hostname"), "node_id": _c.get("node_id"), "count": 1})
-
-    # Registre NMOS lu UNE fois pour les deux constats multicast qui suivent (conflits + plages
-    # épuisées). Ils le relisaient chacun de leur côté : deux scans + re-parse JSON de toutes les
-    # ressources par requête, sur une route pollée toutes les 2 s.
-    try:
-        from ..allocations import _registry_transports as _reg_tr
-        _transports = _reg_tr()
-    except Exception:                                                      # noqa: BLE001
-        _transports = None
-    try:
-        from ..allocations import multicast_conflicts as _mc_conf
-        _mc = _mc_conf(_transports) or []
-        if _mc:
-            attention.append({"severity": "warning", "kind": "mcast",
-                              "count": len(_mc), "items": sorted(_mc)[:8]})
-    except Exception:
-        pass
-    try:
-        from ..allocations import plages_epuisees as _pl_ep
-        _ep = _pl_ep(_transports) or []
-        if _ep:
-            attention.append({"severity": "error", "kind": "mcast_range_exhausted", "count": len(_ep),
-                              "items": [{"label": r.get("label") or r["base_ip"], "scope": r["scope"]}
-                                        for r in _ep][:8]})
-    except Exception:
-        pass
-    _pyr = _pyramide_kpi()
-    if _pyr and ((_pyr.get("orphans") or 0) or (_pyr.get("unmet") or 0)):
-        attention.append({"severity": "warning", "kind": "pyramide",
-                          "orphans": _pyr.get("orphans") or 0, "unmet": _pyr.get("unmet") or 0})
-    # Conteneurs orphelins sur les nœuds (réconciliation DB↔réalité, audit B2) : une entrée
-    # PAR orphelin — le panneau Monitoring offre l'action « Détruire » (perm containers.delete).
-    try:
-        from ..fleet_status import orphans_actuels as _orph
-        for _o in _orph():
-            attention.append({"severity": "warning", "kind": "orphan_container", **_o})
-    except Exception:
-        pass
-    _annoter_anciennete(attention)
+    attention, _pyr = _build_attention(containers, topo_nodes)
 
     return jsonify({
         "ptp": ptp_info,

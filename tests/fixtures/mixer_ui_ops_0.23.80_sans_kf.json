@@ -1,0 +1,11 @@
+{
+ "_source": "plugins/mixer/control.js 0.23.80 (beff9dd), scenarios of tests/verif_mixer_reglages_onglet.js (Exploitation view + side panel), « Automatique selon la source » block cut to a marker",
+ "1me": "7c74e5d776e6aec96eecedced2f40f0269e8fd689a7c4a78b40e1d4f7ddb9d58",
+ "1me_side_outputs": "d41dd418372a4539bc9b984be0011f21e21465128fd52bdf0586a17674d577cc",
+ "1me_side_tally": "124c5d893ef0473b85e2f7c8bf37c3833feb879cf9a6acd13344580405f5697d",
+ "2me_me1_keyers": "91b2c726f731dd89ca47d0be3355a3b0c6aca9ac8b17de052e2516bdb343b3c6",
+ "2me_me2_keyer2": "a48b4f63a676277e42ab6c31cbf3bd0ecfbbae8b126edf41de16d4bcbbe13f33",
+ "2me_me2_links": "6c5603ae9e8bdbbf6be8acea2d7e9055822157d377c610fdf4260484adcb58fb",
+ "2me_dsk": "fe2eec88eaa107b6a1bd3bae9c25c4fb178f195a292506522318fc18731c917a",
+ "3me_me3_transitions": "dc2aacb39a052ffd1f1d870a4b3132273d68ea2a9fe4498d1d7bc4965e30cc90"
+}

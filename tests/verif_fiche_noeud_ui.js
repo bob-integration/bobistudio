@@ -87,8 +87,12 @@ ok(NS._airText({air: {kind: 'output'}}).includes('dlg_air_output') && NS._airTex
    'la raison d\'antenne est dite : sortie, ou ce qu\'il alimente');
 
 console.log('\n7. Ordre de la fiche : les alertes en DERNIER, avec le lien vers le journal');
-const iP = code.indexOf("section('power'"), iA = code.indexOf("section('alerts'");
-ok(iP > 0 && iA > iP && code.indexOf("section('", iA + 1) < 0, 'alertes après « Arrêt et redémarrage », dernière section');
+// Since 2026-12-06 the page has tabs: Arrêter / Redémarrer are in the header, the alerts are the
+// LAST tab and its section the last one rendered.
+const tabs = (code.match(/const TABS = \[([^\]]*)\]/) || ['', ''])[1];
+const iA = code.indexOf("section('alerts'");
+ok(/'alerts'\s*$/.test(tabs) && iA > 0 && code.indexOf("section('", iA + 1) < 0
+   && code.indexOf('data-ns="poweroff"') < code.lastIndexOf('tabsHtml()'), 'alertes : dernier onglet, dernière section ; arrêt dans l\'en-tête', tabs);
 ok(/section\('alerts'[\s\S]{0,200}href="\/monitoring#logs"/.test(code), 'lien vers le journal des alertes (/monitoring#logs)');
 
 console.log(ko ? '\nÉCHECS : ' + ko : '\nOK');

@@ -359,12 +359,10 @@ def start_sampler():
         return _sampler
 
     def loop():
+        from . import liveness
         while True:
             time.sleep(SAMPLER_TICK_S)
-            try:
-                _tick()
-            except Exception as e:
-                log.warning("on-air sampler: %s", e)
+            liveness.tick("onair-sampler", _tick, log=log)
     _sampler = threading.Thread(target=loop, daemon=True, name="onair-sampler")
     _sampler.start()
     return _sampler

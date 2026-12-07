@@ -65,7 +65,18 @@ def ha_peer():
     if not _pair_mtls():
         return jsonify({"ok": False, "error": _REFUS_CLAIR}), 403
     from .. import ha
-    return jsonify({"ok": True, "role": ha.role()})
+    out = {"ok": True, "role": ha.role()}
+    # Split orchestrator: this route answers from the WEB process, which says nothing of the
+    # monitoring process. Its state rides along, so the other controller does not take a
+    # controller whose monitoring is dead for a healthy one (app/liveness.py:monitor_status).
+    try:
+        from .. import liveness
+        mon = liveness.monitor_status()
+        if mon is not None:
+            out["monitor"] = {"state": mon["state"], "age_s": mon["age_s"]}
+    except Exception:                                                    # noqa: BLE001
+        pass
+    return jsonify(out)
 
 
 @bp.route("/api/ha/replicate", methods=["POST"])

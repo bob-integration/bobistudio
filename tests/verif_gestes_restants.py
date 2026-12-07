@@ -103,8 +103,11 @@ _MUTATIONS_SOURCE = {
                         '                sans_reseau.append(nom)\n'),
     "flou_avale": ('    return {"gestures": gestures, "unmeasured": unmeasured}\n',
                    '    return {"gestures": gestures, "unmeasured": []}\n'),
-    "lien_webrtc_mort": ('"link": "/settings#services", "params": {}}',
-                         '"link": "/settings#webrtc", "params": {}}'),
+    "lien_webrtc_mort": ('code, link = "webrtc_gateway", "/settings?focus=svc-row-webrtc_gateway#services"',
+                         'code, link = "webrtc_gateway", "/settings#webrtc"'),
+    # The public-repository install: the service is absent, Services does not list it.
+    "webrtc_absent_vers_services": ('            if not core_plugins.is_service("webrtc_gateway"):\n',
+                                    '            if False:\n'),
     # Le défaut que j'avais écrit moi-même : mesurer la CA au lieu de l'état du nœud.
     "mtls_sur_la_ca": ('and not node.get("tls_ready")]',
                        'and not node.get("tls_ready") and False]'),
@@ -128,7 +131,8 @@ G = charger_gestes()
 
 from app import database as db                                          # noqa: E402
 from app.routes import images as mod_images                             # noqa: E402
-from app import node_driver, monitor                                    # noqa: E402
+from app import node_driver, monitor, core_plugins                      # noqa: E402
+from app import settings as reglages                                    # noqa: E402
 
 
 # ─── Doublures de BORD, fidèles à l'auteur ───────────────────────────────────
@@ -151,6 +155,8 @@ def _faux_images(node):
 node_driver.etat_reseau_conteneurs = _faux_reseau
 mod_images.node_images_state = _faux_images
 monitor.gateway_ready = lambda: False
+_SVC = {"webrtc_gateway": True}
+core_plugins.is_service = lambda sid: _SVC.get(sid, False)
 
 print("\n── 0. les doublures imitent des fonctions qui EXISTENT ─────────────")
 import inspect                                                          # noqa: E402
@@ -191,8 +197,8 @@ verifie("2b. ★★ le TAG est nommé (sinon on envoie construire quoi ?)",
 verifie("2c. ★ le nœud est nommé", bool(g_img) and g_img["params"].get("nodes") == "essai")
 verifie("2d. ★ et c'est bloquant : rien ne démarre sans image",
         bool(g_img) and g_img["blocking"] is True)
-verifie("2e. ★ le lien mène à l'onglet Build existant",
-        bool(g_img) and g_img["link"] == "/settings#deploiement/build",
+verifie("2e. ★ le lien mène au bloc des images, dans l'onglet Build",
+        bool(g_img) and g_img["link"] == "/settings?focus=deploy-images#deploiement/build",
         bool(g_img) and g_img["link"])
 
 _IMGS[nid] = {"compute": {"tag": "bobi-compute:0.81", "present": True, "expected": True}}
@@ -211,7 +217,7 @@ verifie("3a. ★ réseau mesuré ABSENT → geste `network` bloquant",
         bool(g_net) and g_net["blocking"] is True)
 verifie("3b. ★ il nomme le nœud et mène au panneau du nœud",
         bool(g_net) and g_net["params"].get("nodes") == "essai"
-        and g_net["link"] == "/settings#deploiement/nodes")
+        and g_net["link"] == "/settings#noeuds")
 
 _RES[nid] = None
 r = G.remaining_gestures()
@@ -241,8 +247,22 @@ verifie("5b. ★★ NON bloquant (le monitoring est noir, rien n'est cassé)",
         bool(g_w) and g_w["blocking"] is False)
 # ⚠ `#webrtc` n'existe pas tant que `webrtc_enabled` est faux : `routes/pages.py` RETIRE des
 # onglets tout service dont la clé `*_enabled` est fausse. Donc le lien doit viser Services.
-verifie("5c. ★★ le lien vise Services, pas l'onglet absent d'une installation neuve",
-        bool(g_w) and g_w["link"] == "/settings#services", bool(g_w) and g_w["link"])
+verifie("5c. ★★ service installé mais éteint → la LIGNE du service dans Services",
+        bool(g_w) and g_w["link"] == "/settings?focus=svc-row-webrtc_gateway#services",
+        bool(g_w) and g_w["link"])
+_SVC["webrtc_gateway"] = False
+r = G.remaining_gestures()
+g_wi = next((g for g in r["gestures"] if g["code"] == "webrtc_gateway_install"), None)
+verifie("5c2. ★★ service ABSENT (dépôt public) → le catalogue, pas Services qui ne le liste pas",
+        bool(g_wi) and g_wi["link"] == "/settings?focus=cat-service-webrtc_gateway#catalogue"
+        and g_wi["blocking"] is False, [g["code"] for g in r["gestures"]])
+_SVC["webrtc_gateway"] = True
+reglages.set("webrtc_enabled", True)
+r = G.remaining_gestures()
+g_wd = next((g for g in r["gestures"] if g["code"] == "webrtc_gateway_deploy"), None)
+verifie("5c3. ★ service activé mais passerelle pas déployée → son propre onglet, qui existe alors",
+        bool(g_wd) and g_wd["link"] == "/settings#webrtc", [g["code"] for g in r["gestures"]])
+reglages.set("webrtc_enabled", False)
 _src_pages = open(os.path.join(RACINE, "app", "routes", "pages.py"), encoding="utf-8").read()
 verifie("5d. ★ et la raison est toujours vraie dans le code (service éteint = onglet retiré)",
         'endswith("_enabled")' in _src_pages and "disabled.add" in _src_pages)
@@ -261,7 +281,8 @@ g_tls = next((g for g in r["gestures"] if g["code"] == "control_plane_tls"), Non
 verifie("5f. ★★ nœud en HTTP clair → geste annoncé même si la CA existe", g_tls is not None)
 verifie("5g. ★ non bloquant, nœud nommé, lien vers Sécurité",
         bool(g_tls) and g_tls["blocking"] is False
-        and g_tls["params"].get("nodes") == "essai" and g_tls["link"] == "/settings#securite",
+        and g_tls["params"].get("nodes") == "essai"
+        and g_tls["link"] == "/settings?focus=securite-mtls#securite",
         bool(g_tls) and g_tls)
 db.db_update_node(nid, tls_ready=1)
 verifie("5h. ★★ nœud migré → le geste disparaît",
@@ -283,9 +304,12 @@ en = json.load(open(os.path.join(RACINE, "i18n", "en.json"), encoding="utf-8"))
 # lue à celle qu'on croit avoir.
 codes_connus = sorted(set(re.findall(r'"code":\s*"([a-z0-9_]+)"',
                                      open(_SRC_GESTES, encoding="utf-8").read())))
-verifie("6a. ★ les six codes sont bien ceux qu'on croit",
+codes_connus = sorted(set(codes_connus) | set(re.findall(
+    r'code, link = "([a-z0-9_]+)"', open(_SRC_GESTES, encoding="utf-8").read())))
+verifie("6a. ★ les huit codes sont bien ceux qu'on croit",
         codes_connus == ["control_plane_tls", "images", "io2110_reboot", "network",
-                         "node", "webrtc_gateway"], codes_connus)
+                         "node", "webrtc_gateway", "webrtc_gateway_deploy",
+                         "webrtc_gateway_install"], codes_connus)
 for code in codes_connus:
     for suffixe in ("", "_link"):
         cle = f"wiz.done.geste_{code}{suffixe}"
@@ -296,7 +320,8 @@ for code in codes_connus:
 # tout paramètre attendu par le texte est réellement fourni par le module, dans les deux langues.
 _PARAMS_FOURNIS = {"node": set(), "network": {"nodes"}, "images": {"nodes", "tags"},
                    "io2110_reboot": {"nodes"}, "control_plane_tls": {"nodes"},
-                   "webrtc_gateway": set()}
+                   "webrtc_gateway": set(), "webrtc_gateway_deploy": set(),
+                   "webrtc_gateway_install": set()}
 for code in codes_connus:
     attendus = set()
     for cat in (fr, en):
@@ -317,6 +342,13 @@ verifie("6f. ★ le titre ne compte plus les gestes (« les deux gestes » étai
 
 print("\n── 7. l'assistant LIT la liste, il ne la réécrit pas ───────────────")
 _wiz = open(os.path.join(RACINE, "templates", "setup_wizard.html"), encoding="utf-8").read()
+# The list is rendered by the shared renderer, which the wizard loads (and layout.html too).
+_guide = open(os.path.join(RACINE, "static", "js", "setup_guide.js"), encoding="utf-8").read()
+if MUT == "wizard_sans_rendu_partage":
+    _wiz = _wiz.replace("SetupGuide.gesturesHtml(mes)", "''")
+verifie("7-0. ★★ l'assistant charge le rendu partagé et s'en sert",
+        "/static/js/setup_guide.js" in _wiz and "SetupGuide.gesturesHtml(mes)" in _wiz)
+_wiz = _wiz + _guide
 if MUT == "wizard_en_dur":
     _wiz = _wiz.replace("/api/setup/gestures", "/api/setup/complete").replace(
         "wiz.done.geste_", "wiz.done.next_node")
@@ -332,6 +364,36 @@ verifie("7e. ★ la route existe et exige d'être connecté",
         re.search(r'@bp\.route\("/api/setup/gestures".*?\n@require_login\n\s*def ',
                   open(os.path.join(RACINE, "app", "routes", "auth_pages.py"),
                        encoding="utf-8").read(), re.S) is not None)
+
+print("\n── 7 bis. la liste reste à portée après l'assistant ───────────────")
+# Every gesture is a link to another page, and the wizard completes itself as soon as its last
+# screen shows: the first link followed used to lose the list for good (tester, 2026-12-06).
+_auth = open(os.path.join(RACINE, "app", "routes", "auth_pages.py"), encoding="utf-8").read()
+_layout = open(os.path.join(RACINE, "templates", "layout.html"), encoding="utf-8").read()
+if MUT == "guide_jamais_ouvert":
+    _auth = _auth.replace('st.set("setup_guide_open", True)', "")
+verifie("7f. ★★ terminer l'assistant OUVRE le guide",
+        re.search(r'def api_setup_complete\(\):.*?st\.set\("setup_guide_open", True\)', _auth, re.S)
+        is not None)
+verifie("7g. ★★ il ne se ferme que par une route, sous droit settings.edit",
+        re.search(r'"/api/setup/guide/close".*?\n@require_perm\("settings\.edit"\)', _auth, re.S)
+        is not None)
+verifie("7h. ★★ le bandeau de layout lit le même rendu, mesuré à l'ouverture",
+        "setup_guide_open" in _layout and "SetupGuide.load()" in _layout
+        and "SetupGuide.gesturesHtml(" in _layout)
+_SET = open(os.path.join(RACINE, "templates", "settings.html"), encoding="utf-8").read()
+for cible in ("deploy-images", "securite-mtls"):
+    verifie(f"7i. ★★ la cible `?focus={cible}` existe dans Réglages", f'id="{cible}"' in _SET)
+verifie("7j. ★★ les lignes de Services et du catalogue portent l'id que visent les liens",
+        'id="svc-row-${_escp(s.id)}"' in _SET
+        and "'<tr id=\"cat-' + escapeHtml(e.genre + '-' + e.type)" in _SET)
+verifie("7k. ★ `?focus=` est lu au chargement de Réglages", "_setFocusBlock();" in _SET)
+# The catalogue keeps the reader's state filter: a gesture landing on a row it hides would wait
+# ten seconds and land nowhere.
+verifie("7l. ★★ un lien vers une ligne du catalogue remet son filtre sur « Tout »",
+        "if (/^cat-/.test(new URLSearchParams(typeof location !== 'undefined' ? location.search : '')"
+        ".get('focus') || '')) v.filtre = 'tout';"
+        in _SET)
 
 print("\n── 8. l'installeur annonce la MÊME liste ──────────────────────────")
 _inst = open(os.path.join(RACINE, "install", "install.py"), encoding="utf-8").read()

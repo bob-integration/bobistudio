@@ -790,16 +790,18 @@ function exporterLogs(fmt) {
 let failCount = 0;
 async function rafraichir() {
     try {
-        const r = await fetch('/api/home/summary');
+        const r = await fetch('/api/topology?attention=1');
         if (!r.ok) throw new Error('HTTP ' + r.status);
-        const j = await r.json();
-        failCount = 0;
-        renderIssues(j);
-        renderPerf(j.topology && j.topology.nodes, j.topology && j.topology.edges);
-        renderUsage(j.topology && j.topology.nodes);
+        _applyTopoDoc(await r.json());
     } catch (e) {
         failCount += 1;
     }
+}
+function _applyTopoDoc(j) {
+    failCount = 0;
+    renderIssues(j);
+    renderPerf(j.topology && j.topology.nodes, j.topology && j.topology.edges);
+    renderUsage(j.topology && j.topology.nodes);
 }
 
 // ─── Section SHM ───────────────────────────────────────────────────────────
@@ -2433,9 +2435,9 @@ async function renderFabric() {
 }
 window.MXLPoll(renderFabric, 5000, {immediate: false});
 
-// 1re passe déjà lancée ci-dessus (rafraichir().then(_applyMonitoringHash)) : le poll
-// ne doit PAS en relancer une en parallèle.
-window.MXLPoll(rafraichir, 5000, {immediate: false});
+// Then the topology is PUSHED (window.MXLLive): one computation on the server for every open
+// screen, the same stream as Cables. The 5 s poll only runs while the stream is not open.
+window.MXLLive('/api/topology/stream?attention=1', _applyTopoDoc, rafraichir, 5000);
 
 // Deep-link. DEUX formes acceptées, et ce n'est pas de la complaisance : la forme historique
 // `#view=nodes` est posée par le bandeau d'accueil et par des liens déjà en circulation — la
@@ -2590,6 +2592,40 @@ async function rafraichirConnexions() {
                 · ${hub.total_clients} ${T('monitoring.conn_hub_total')}
                 · ${T('monitoring.conn_hub_ended')} ${cl.ended || 0} · ${T('monitoring.conn_hub_gone')} ${(cl.gone || 0) + (cl.gone_error || 0)}
                 · ${T('monitoring.conn_hub_loop_max')} ${hub.loop_max_ms} ms${hub.enabled === false ? ' · ' + T('monitoring.conn_hub_off') : ''}</div>
+            </div></section>`;
+    }
+    // Monitor process of a split orchestrator (app/liveness.py:monitor_status), absent otherwise.
+    const mon = j.monitor;
+    if (mon) {
+        const cls = mon.state === 'ok' ? 'running' : (mon.state === 'stale' ? 'stopped' : 'warn');
+        const pk = mon.pokes || {};
+        html += `<section class="conn-pool">
+            <div class="conn-pool-txt">
+              <div class="conn-pool-name">${T('monitoring.conn_monitor')}
+                <span class="badge ${cls}">${escapeHtml(T('monitoring.conn_monitor_' + mon.state))}</span></div>
+              <div class="conn-readouts">
+                ${ro(mon.age_s == null ? '—' : mon.age_s + ' s', T('monitoring.conn_monitor_age'))}
+                ${ro(mon.pid ?? '—', 'pid')}
+                ${ro(mon.loops, T('monitoring.conn_monitor_loops'))}
+                ${ro((mon.stale_loops || []).length, T('monitoring.conn_monitor_stale_loops'))}
+              </div>
+              ${(mon.stale_loops || []).length ? `<div class="meta"><span class="badge stopped">${escapeHtml(mon.stale_loops.join(', '))}</span></div>` : ''}
+              <div class="meta">${escapeHtml(T('monitoring.conn_monitor_pokes').replace('{sent}', pk.sent ?? 0)
+                  .replace('{received}', pk.received ?? 0).replace('{dropped}', pk.dropped ?? 0))}</div>
+              <div class="meta">${escapeHtml(T('monitoring.conn_monitor_hint').replace('{s}', mon.threshold_s))}</div>
+            </div></section>`;
+    }
+    // Live topics (app/live_topics.py): ONE computation per topic for every open screen.
+    const topics = j.live_topics || [];
+    if (topics.length) {
+        const line = tp => tp.running
+            ? T('monitoring.conn_live_line').replace('{clients}', tp.clients).replace('{ms}', tp.compute_ms ?? '—')
+                .replace('{period}', tp.period_s).replace('{kib}', Math.round((tp.bytes || 0) / 1024)).replace('{n}', tp.computes)
+            : T('monitoring.conn_live_idle');
+        html += `<section class="conn-pool">
+            <div class="conn-pool-txt">
+              <div class="conn-pool-name">${T('monitoring.conn_live')}</div>
+              ${topics.map(tp => `<div class="meta"><span class="conn-path">${escapeHtml(tp.key)}</span> — ${escapeHtml(line(tp))}${tp.error ? ' · <span class="badge stopped">' + escapeHtml(tp.error) + '</span>' : ''}</div>`).join('')}
             </div></section>`;
     }
     html += '</div>';

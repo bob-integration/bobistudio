@@ -26,7 +26,11 @@ import re
 MODES = ("set", "fields", "action", "structure")
 # Vocabulaire FERMÉ des types d'action (filtre « type » de la page). Un plugin choisit le sien par
 # endpoint ; à défaut, le mode le donne (set → setting, fields → command, structure → structure).
-CATEGORIES = ("setting", "mute", "command", "structure", "event")
+# `lifecycle` (2026-11-26) n'est pas déclaré par un plugin : il est posé par le CŒUR pour les
+# opérations de cycle de vie d'un conteneur (création, déploiement, redémarrage, destruction) —
+# cf. `ops_journal.record_lifecycle`. Il entre dans la liste pour que le filtre « type » de la
+# page le propose et que `query()` l'accepte.
+CATEGORIES = ("setting", "mute", "command", "structure", "event", "lifecycle")
 _DEFAULT_CATEGORY = {"set": "setting", "fields": "command", "action": "command", "structure": "structure"}
 
 DEFAULT_LABEL_FIELDS = ("label", "name", "short")

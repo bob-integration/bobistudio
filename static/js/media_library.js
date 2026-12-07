@@ -487,11 +487,11 @@
         st.byPath = {}; st.all.forEach(a => { if(a.local_path) st.byPath[a.local_path] = a; });
       }catch(e){ st.regOk = false; }
     }
-    async function loadBins(){
-      try{ st.bins = ((await (await fetch('/api/media/bins')).json()).bins) || []; }catch(e){ st.bins = []; }
-      try{ st.sharedMine = await (await fetch('/api/media/shares/mine')).json(); }catch(e){ st.sharedMine = {bins:[], assets:[]}; }
+    async function loadBins(quiet){
+      try{ st.bins = ((await (await fetch('/api/media/bins')).json()).bins) || []; }catch(e){ if(quiet) throw e; st.bins = []; }
+      try{ st.sharedMine = await (await fetch('/api/media/shares/mine')).json(); }catch(e){ if(quiet) throw e; st.sharedMine = {bins:[], assets:[]}; }
       if(st.bin === 'shared' && !(st.sharedMine.bins || []).length && !(st.sharedMine.assets || []).length) st.bin = null;
-      renderBins();
+      if(!quiet) renderBins();
     }
     async function loadNet(path){
       try{
@@ -1350,9 +1350,20 @@
     // Every `o.autoRefresh` ms, a cheap stamp (/api/media/stamp); the list is re-read only when it
     // moved, and redrawn only when what it shows changed — with the scroll, the selection and the
     // focus kept. Skipped while the user is busy (menu, dialog, drag, hover preview, hidden tab).
-    const AUTO_MS = o.autoRefresh > 0 ? Math.max(1000, o.autoRefresh) : 0;
+    // On by default (every 2 s) since 2026-12-06: a new bin or clip did not show in a player either.
+    const AUTO_MS = o.autoRefresh === undefined ? 2000 : o.autoRefresh > 0 ? Math.max(1000, o.autoRefresh) : 0;
     let _autoT = null, _autoStamp = null, _autoBusy = false, _dragOn = false;
     const autoDot = $('.ml-auto-dot');
+    const binsSig = () => JSON.stringify([st.bins.map(b => [b.id, b.parent_id, b.name, b.count, b.smart ? 1 : 0, b.shared ? b.shared.by : '']),
+                                          ((st.sharedMine || {}).assets || []).length]);
+    // Bins redrawn in place: same scroll, same focused bin.
+    function renderBinsInPlace(){
+      const top = binsBox.scrollTop, fb = document.activeElement && binsBox.contains(document.activeElement)
+        ? (document.activeElement.closest('[data-bin]') || {}).dataset : null;
+      renderBins();
+      binsBox.scrollTop = top;
+      if(fb){ const el = binsBox.querySelector(`[data-bin="${CSS.escape(fb.bin)}"]`); if(el) el.focus({preventScroll:true}); }
+    }
     const listSig = () => st.assets.map(a => [a.id, a.updated_at, a.local_path, a.copies_n, a.growing ? 1 : 0, a.thumb && a.thumb.v].join(':')).join('|');
     const userBusy = () => !menuEl.hidden || !!root.querySelector('dialog[open]') || _dragOn || !!_sc
       || document.visibilityState !== 'visible' || (document.activeElement && root.contains(document.activeElement) && document.activeElement.matches('input:not(.ml-search), select, textarea'));
@@ -1379,10 +1390,12 @@
         const r = await fetch('/api/media/stamp'); if(!r.ok) throw new Error('HTTP ' + r.status);
         const stamp = ((await r.json()) || {}).stamp;
         if(force || stamp !== _autoStamp){
-          const before = listSig();
+          const before = listSig(), bBefore = binsSig();
           await loadAssets();
           if(!st.regOk) throw new Error('search');
+          await loadBins(true);
           _autoStamp = stamp;
+          if(binsSig() !== bBefore && !userBusy()) renderBinsInPlace();
           if(listSig() !== before && !userBusy() && st.tab === 'base') renderInPlace();
         }
         return 'on';

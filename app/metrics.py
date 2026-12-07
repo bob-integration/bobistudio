@@ -11,6 +11,7 @@ import threading
 import time
 import requests
 import logging
+from .live_state import runs_in_monitor  # web role: runs in the monitor process
 from .config import DB_PATH
 from .addressing import get_container_ip
 from .database import (db_update_ip, db_update_fps, db_update_status,
@@ -94,6 +95,7 @@ def _wall_lost_assembler(vmid, m):
     return True
 
 
+@runs_in_monitor("metrics.reset_crash_loop")
 def reset_crash_loop(vmid):
     """Sort `vmid` de la quarantaine crash-loop et remet compteur/backoff à zéro. Appelé sur
     reprise confirmée du script, et par le restart manuel (containers.redemarrer_container)."""
@@ -193,7 +195,10 @@ def _redeployer_script_perdu(vmid):
                          vmid=vmid, node_id=c.get("node_id"), kind="agent",
                          params={"vmid": vmid, "t": t})
             from .deploy import deployer_script
-            deployer_script(vmid, t, dc.get("params") or {})
+            from .ops_journal import auto_actor
+            # Hors Flask : l'auteur est NOMMÉ (« surveillance ») plutôt que laissé anonyme — un
+            # journal de redéploiements sans auteur noierait les gestes humains.
+            deployer_script(vmid, t, dc.get("params") or {}, actor=auto_actor("surveillance"))
     except Exception as e:
         log.warning(f"Redéploiement script perdu {vmid} échoué : {e}")
     finally:
@@ -2276,7 +2281,8 @@ def _noter_sorties_sdi(vmid, m, now=None):
 # vaut mieux qu'une alerte qu'on apprend à ignorer.
 _FIGE_SEUIL_S = 10.0          # persistance exigée (cf. note validée le 2026-10-24)
 _fige_etat = {}               # (vmid, cle) → {shm, fi, t0, alertee}
-_fige_prod = {"t": 0.0, "map": {}}    # shm → vmid producteur (reconstruit à l'occasion)
+_fige_prod = {"t": 0.0, "map": None}  # shm → {vmid producteur}, toute la flotte (cf. _producteur_de)
+_fige_prod_lock = threading.Lock()
 
 
 def _producteur_de(shm):
@@ -2284,23 +2290,26 @@ def _producteur_de(shm):
 
     `shm_producer_vmids` reparcourt TOUT le parc et redérive chaque manifeste : à l'appeler par
     entrée et par cycle de 5 s, on paierait ce balayage ~60 fois par minute pour une réponse qui
-    ne change qu'au (re)déploiement. Le cache est vidé en bloc à l'expiration, ce qui suffit :
-    un câblage neuf est pris en compte au plus tard une minute après."""
+    ne change qu'au (re)déploiement. Un câblage neuf est pris en compte au plus tard une minute après.
+
+    The map covers the WHOLE fleet and is rebuilt in ONE pass per minute, by one thread (the
+    others wait for it). It used to be cleared and refilled shm by shm, one full pass each: every
+    minute the metrics workers paid one pass per watched input at once, ~26 ms of GIL apiece,
+    and every HTTP request of the orchestrator waited behind them (100-190 ms instead of 9 ms on
+    a proxied mixer command, measured 2026-12-05)."""
     import time as _t
-    now = _t.monotonic()
-    if now - _fige_prod["t"] > 60.0:
-        _fige_prod["map"].clear()
-        _fige_prod["t"] = now
-    if shm in _fige_prod["map"]:
-        return _fige_prod["map"][shm]
-    try:
-        from .auth import shm_producer_vmids
-        vm = shm_producer_vmids([shm]).get(shm) or set()
-        v = sorted(vm)[0] if vm else None
-    except Exception:
-        v = None
-    _fige_prod["map"][shm] = v
-    return v
+    with _fige_prod_lock:
+        now = _t.monotonic()
+        if _fige_prod["map"] is None or now - _fige_prod["t"] > 60.0:
+            try:
+                from .auth import shm_producer_map
+                _fige_prod["map"] = shm_producer_map()
+            except Exception as e:
+                log.warning("producer map not rebuilt: %s", e)
+                _fige_prod["map"] = {}
+            _fige_prod["t"] = now
+        vm = _fige_prod["map"].get(shm)
+    return min(vm) if vm else None
 
 
 def _source_avance(shm, pv, node_id, depuis):
@@ -3271,3 +3280,20 @@ def pyramide_overview(node_id=None):
         "tiles": sum(cost_tally.values()),
     }
     return {"pyramides": pyrs, "kpi": kpi}
+
+
+# ─── Shared with the web process (app/live_state.py) ─────────────────────────────────────
+# The live state above is FILLED by the surveillance loop and READ by web routes. In the split
+# deployment (BOBI_PROCESS_ROLE=web|monitor) these names become read-only views over the
+# snapshot the monitor process publishes; in the single process nothing changes. A new cache
+# read outside this module goes in this list, or the web process sees it empty.
+from . import live_state as _live_state                                       # noqa: E402
+
+_live_state.share(globals(), "metrics", (
+    "latency_cache", "own_latency_cache", "delai_etage_cache", "gpu_cache", "slice_cache",
+    "rx_stalled_cache", "tx_stalled_cache", "tx_source_cache", "flux_etat_cache",
+    "nic_link_cache", "rx_latency_cache", "fps_content_cache", "fps_precis_cache",
+    "rx_fps_cache", "rx_served_cache", "av_sync_cache", "align_cache", "inputs_lag_cache",
+    "frame_index_cache", "shm_active_cache", "cpu_count_cache", "proxy_usage_cache",
+    "proxy_read_cache", "proxy_needs_cache", "pyr_sources_cache", "version_running_cache",
+    "rt_state_cache", "_pannes", "_fps_fenetre"))

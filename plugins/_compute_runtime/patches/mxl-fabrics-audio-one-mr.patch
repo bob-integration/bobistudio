@@ -1,0 +1,167 @@
+diff --git a/lib/fabrics/ofi/src/internal/AudioBounceBuffer.cpp b/lib/fabrics/ofi/src/internal/AudioBounceBuffer.cpp
+index 698c328..2522fce 100644
+--- a/lib/fabrics/ofi/src/internal/AudioBounceBuffer.cpp
++++ b/lib/fabrics/ofi/src/internal/AudioBounceBuffer.cpp
+@@ -57,35 +57,45 @@ namespace mxl::lib::fabrics::ofi
+     }
+ 
+     AudioBounceBuffer::AudioBounceBuffer(std::size_t entryCount, std::size_t entrySize, DataLayout::Continuous layout)
+-        : _entries{entryCount, AudioBounceBufferEntry{static_cast<std::uint32_t>(entrySize)}}
++        : _entryCount{entryCount}
++        , _stride{(sizeof(AudioEntryHeader) + entrySize + 63U) & ~std::size_t{63U}}
++        , _storage(entryCount * _stride)
+         , _layout{layout}
+     {}
+ 
++    std::uint8_t const* AudioBounceBuffer::entryData(std::size_t entryIndex) const
++    {
++        if (entryIndex >= _entryCount)
++        {
++            throw Exception::invalidArgument("Bounce buffer entry index {} out of range ({} entries).", entryIndex, _entryCount);
++        }
++        return _storage.data() + (entryIndex * _stride);
++    }
++
+     std::vector<Region> AudioBounceBuffer::getRegions() const noexcept
+     {
+         auto out = std::vector<Region>{};
+-        out.reserve(_entries.size());
+-        for (auto const& entry : _entries)
++        if (!_storage.empty())
+         {
+-            out.emplace_back(reinterpret_cast<std::uintptr_t>(entry.data()), entry.size(), nullptr, nullptr, Region::Location::host());
++            out.emplace_back(reinterpret_cast<std::uintptr_t>(_storage.data()), _storage.size(), nullptr, nullptr, Region::Location::host());
+         }
+         return out;
+     }
+ 
+     std::size_t AudioBounceBuffer::entryCount() const noexcept
+     {
+-        return _entries.size();
++        return _entryCount;
+     }
+ 
+     std::size_t AudioBounceBuffer::entrySize() const noexcept
+     {
+-        return _entries.empty() ? 0 : _entries.front().size();
++        return _entryCount == 0 ? 0 : _stride;
+     }
+ 
+     AudioEntryHeader const& AudioBounceBuffer::unpack(std::size_t entryIndex, Region const& outRegion) const
+     {
+-        auto const& entry = _entries.at(entryIndex);
+-        auto const* header = entry.header();
++        auto const* data = entryData(entryIndex);
++        auto const* header = std::bit_cast<AudioEntryHeader const*>(data);
+ 
+         auto const maxCountPerEntry = (entrySize() - sizeof(AudioEntryHeader)) / (_layout.channelCount * _layout.sampleSize);
+ 
+@@ -117,7 +127,7 @@ namespace mxl::lib::fabrics::ofi
+             reinterpret_cast<std::uint8_t*>(outRegion.base), // NOLINT
+             slices);
+ 
+-        auto srcAddr = entry.samples();
++        auto srcAddr = data + sizeof(AudioEntryHeader);
+         // The egress side writes the payload in channel-major order: all fragments for one channel are contiguous before the next channel.
+         // Consume fragments in that same order so wrapped slices do not interleave channel data.
+         for (auto chan = std::size_t{0}; chan < slices.count; chan++)
+diff --git a/lib/fabrics/ofi/src/internal/AudioBounceBuffer.hpp b/lib/fabrics/ofi/src/internal/AudioBounceBuffer.hpp
+index 80a0d6a..c245ff7 100644
+--- a/lib/fabrics/ofi/src/internal/AudioBounceBuffer.hpp
++++ b/lib/fabrics/ofi/src/internal/AudioBounceBuffer.hpp
+@@ -4,6 +4,7 @@
+ #pragma once
+ 
+ #include <cstdint>
++#include <vector>
+ #include "Region.hpp"
+ 
+ namespace mxl::lib::fabrics::ofi
+@@ -65,8 +66,9 @@ namespace mxl::lib::fabrics::ofi
+     public:
+         AudioBounceBuffer(std::size_t entryCount, std::size_t entrySize, DataLayout::Continuous layout);
+ 
+-        /** \brief Return the regions corresponding to the bounce buffer entries. Each region corresponds to one bounce buffer entry. The regions are
+-         * returned in the same order as the bounce buffer entries. */
++        /** \brief Return the region holding the bounce buffer: ONE region covering all entries, laid out back to back, `entrySize()` bytes
++         * apart. The initiator addresses entry i at offset i * entrySize() of the matching remote region. (bobi.studio patch: one memory
++         * registration per target instead of one per entry: 3243 at a 6-sample batch, 0.5 s to open and a 230 KB target info.) */
+         [[nodiscard]]
+         std::vector<Region> getRegions() const noexcept;
+ 
+@@ -89,7 +91,12 @@ namespace mxl::lib::fabrics::ofi
+             std::size_t channelCount, std::uint8_t* baseBufferPtr, mxlMutableWrappedMultiBufferSlice& slice) noexcept;
+ 
+     private:
+-        std::vector<AudioBounceBufferEntry> _entries;
++        [[nodiscard]]
++        std::uint8_t const* entryData(std::size_t entryIndex) const;
++
++        std::size_t _entryCount;
++        std::size_t _stride;                /**< Entry size in bytes, header included, rounded up to 64. */
++        std::vector<std::uint8_t> _storage; /**< All entries, back to back, zero-initialised (count 0 = not arrived). */
+         DataLayout::Continuous _layout;
+     };
+ }
+diff --git a/lib/fabrics/ofi/src/internal/ProtocolEgressRMA.cpp b/lib/fabrics/ofi/src/internal/ProtocolEgressRMA.cpp
+index 85bad64..fe69733 100644
+--- a/lib/fabrics/ofi/src/internal/ProtocolEgressRMA.cpp
++++ b/lib/fabrics/ofi/src/internal/ProtocolEgressRMA.cpp
+@@ -159,26 +159,24 @@ namespace mxl::lib::fabrics::ofi
+             throw Exception::invalidState("Entry headers buffer are not initialized.");
+         }
+ 
+-        auto entryHeaderRegions = std::vector<Region>{};
+-        entryHeaderRegions.reserve(_entryHeaders.size());
+-        for (auto& header : _entryHeaders)
+-        {
+-            entryHeaderRegions.emplace_back(reinterpret_cast<std::uintptr_t>(&header),
+-                sizeof(AudioEntryHeader),
+-                nullptr,
+-                nullptr,
+-                Region::Location::host()); // Host, because the bounce buffer will always be stored on host memory.
+-        }
+-
+-        // The domain is shared with all endpoints, if there's more than 1 target, we can't assume that the first audio header entry for this target
+-        // will be at index 1 (right after the audio samples buffer). Read the number of regions already registered to the domain, then
+-        // register the entry header regions, and finally get the local regions again to retrieve the actual regions corresponding to the entry
+-        // headers we just registered. Use the offset to correctly get the entry header regions in the list of local regions.
++        // bobi.studio patch: the headers are one contiguous array, registered ONCE; entry i is a sub-region of it. Upstream registered one
++        // region per header (3243 at a 6-sample batch). The domain is shared with all endpoints: read how many regions it already holds,
++        // register ours, and take the one that follows.
++        auto const headerArray = Region{reinterpret_cast<std::uintptr_t>(_entryHeaders.data()),
++            _entryHeaders.size() * sizeof(AudioEntryHeader),
++            nullptr,
++            nullptr,
++            Region::Location::host()}; // Host, because the bounce buffer will always be stored on host memory.
+         auto const offset = domain->localRegions().size();
+-        domain->registerRegions(entryHeaderRegions, FI_WRITE);
+-        auto const localRegions = domain->localRegions();
++        domain->registerRegions({headerArray}, FI_WRITE);
++        auto const all = domain->localRegions().at(offset);
+ 
+-        _entryHeaderRegions = std::vector(localRegions.cbegin() + static_cast<std::ptrdiff_t>(offset), localRegions.cend());
++        _entryHeaderRegions.clear();
++        _entryHeaderRegions.reserve(_entryHeaders.size());
++        for (auto i = std::size_t{0}; i < _entryHeaders.size(); ++i)
++        {
++            _entryHeaderRegions.push_back(all.sub(i * sizeof(AudioEntryHeader), sizeof(AudioEntryHeader)));
++        }
+     }
+ 
+     void RMASampleEgressProtocol::transferGrain(Endpoint const&, std::uint64_t, std::uint64_t, std::uint32_t, SliceRange const&, ::fi_addr_t)
+@@ -210,7 +208,13 @@ namespace mxl::lib::fabrics::ofi
+         sgl.insert(sgl.begin(), _entryHeaderRegions[_bounceBufferEntryIndex]);
+ 
+         // 2- Get the remote region
+-        auto const remoteRegion = _remoteInfo.remoteRegions[_bounceBufferEntryIndex % _remoteInfo.remoteRegions.size()];
++        // bobi.studio patch: a target that registered its bounce buffer as ONE region gives one remote region for all entries; entry i
++        // is at offset i * entrySize. A target with one region per entry (upstream) keeps working.
++        auto const& regions = _remoteInfo.remoteRegions;
++        auto const entrySize = _remoteInfo.bounceBufferInfo->entrySize;
++        auto const remoteRegion = (regions.size() == 1 && _bounceBufferEntryCount > 1)
++                                    ? regions.front().sub(_bounceBufferEntryIndex * entrySize, entrySize)
++                                    : regions[_bounceBufferEntryIndex % regions.size()];
+ 
+         // 3- Send the remote write
+         _pending += ep.write(_token, sgl, remoteRegion, destAddr, _bounceBufferEntryIndex);

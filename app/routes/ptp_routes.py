@@ -109,17 +109,48 @@ def ptp_logs():
         return jsonify({"ok": False, "error": (out or err or "").strip()[:300] or f"rc={rc}"}), 502
     return jsonify({"ok": True, "unit": unit, "lines": (out or "").splitlines()})
 
+# Sampler readings younger than this serve `?cached=1` (the sampler runs every 5 s).
+_CACHED_STATUS_MAX_AGE_S = 12.0
+_INSTALLED_TTL_S = 60.0
+_installed_memo = {}     # host -> (monotonic ts, bool)
+
+
+def _ptp_installed(host):
+    """`ptp.is_installed` (an ssh) kept a minute per host: the panel asked it every 2 s."""
+    import time
+    from .. import ptp
+    hit = _installed_memo.get(host)
+    if hit and time.monotonic() - hit[0] < _INSTALLED_TTL_S:
+        return hit[1]
+    v = ptp.is_installed(host)
+    _installed_memo[host] = (time.monotonic(), v)
+    return v
+
+
 @bp.route("/api/ptp/status", methods=["GET"])
 @require_login
 def ptp_status():
-    """État live du démon PTP du nœud sélectionné (services + offset + master)."""
+    """État live du démon PTP du nœud sélectionné (services + offset + master).
+
+    `?cached=1` (the 2 s refresh of Réglages → Réseau): the PTP sampler's last reading when it is
+    younger than _CACHED_STATUS_MAX_AGE_S, instead of querying the node again (pmc and journal
+    reads over ssh, ~1 s, 40 s on an unreachable host). Opening the tab and applying still ask live."""
+    import time
     from . import _eff_node_id
     from .. import settings as st
     from .. import ptp
     nid  = _eff_node_id()
     host = _node_host(nid) or _primary_host()
     sf   = lambda k: st.setting_for(k, nid)   # réglage PTP par-nœud (override > global > défaut)
-    s = ptp.status_for_node(nid, host, int(sf("ptp_domain") or 0)) if host else {"ptp4l_running": False}
+    s = None
+    if request.args.get("cached") == "1":
+        c = ptp.cached_status(nid)
+        t_ = (c or {}).pop("t", 0) or 0
+        if c and time.time() - t_ < _CACHED_STATUS_MAX_AGE_S:
+            s = c
+            s["sample_t"] = t_   # the same reading comes back 2-3 times: the graph plots it once
+    if s is None:
+        s = ptp.status_for_node(nid, host, int(sf("ptp_domain") or 0)) if host else {"ptp4l_running": False}
     s["settings"] = {
         "enabled":      bool(sf("ptp_enabled")),
         "ifname":       sf("ptp_ifname") or "",
@@ -135,7 +166,7 @@ def ptp_status():
         "delay_thresh": int(sf("ptp_delay_thresh") or 800),
         "utc_offset":   int(sf("ptp_utc_offset") or 37),
     }
-    s["installed"] = ptp.is_installed(host) if host else False
+    s["installed"] = _ptp_installed(host) if host else False
     s["host"] = host
     s["node_id"] = nid
     s["stats_24h"] = ptp.get_stats_24h(nid)
@@ -158,6 +189,7 @@ def ptp_install():
     from . import _req_host
     from .. import ptp
     ok, msg = ptp.install(_req_host())
+    _installed_memo.pop(_req_host(), None)
     return jsonify({"ok": ok, "msg": msg})
 
 # _ptp_apply_core extrait dans app/routes/shared.py (partagé par app/routes/node_network.py).

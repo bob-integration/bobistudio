@@ -114,6 +114,27 @@ ok(len(alt) == 1, "RTP sans SDP : l'alerte est TOUJOURS levée", str(alt))
 ok("1/1" in str(alt[0][0][0]), "ratio sur les abonnements POUSSÉS (1/1, pas 1/2)", str(alt[0][0][0]))
 
 
+# ── (4 bis) the count of EXPECTED RX sessions leaves MXL out too (engine 1346, 2026-11-28:
+# « 4/9, came back EMPTY » after each redeploy, 4 RTP inputs running, 5 MXL receivers counted) ──
+def attendues(entries, essence="video"):
+    sauve = nmos.subscriptions_actives
+    nmos.subscriptions_actives = lambda vmid: entries
+    try:
+        return nmos.nb_sessions_rx_attendues(7, essence)
+    finally:
+        nmos.subscriptions_actives = sauve
+
+
+MIXTE = [entree(i, rtp()) for i in range(4)] + [entree(10 + i, mxl("f%d" % i)) for i in range(5)]
+ok(attendues(MIXTE) == 4, "★ 4 RTP + 5 MXL : 4 sessions RX attendues, pas 9", str(attendues(MIXTE)))
+ok(attendues([entree(0, mxl()), entree(1, mxl())]) == 0,
+   "★ que des MXL : rien d'attendu (un moteur sans session RX est normal)")
+ok(attendues([entree(0, rtp()), entree(1, sans_sdp)]) == 2,
+   "un RTP sans SDP reste ATTENDU (la vraie panne n'est pas masquée)")
+ok(attendues([entree(0, rtp()), entree(1, rtp(), "audio"), entree(2, mxl(), "audio")], "audio") == 1,
+   "le filtre vaut pour chaque essence")
+
+
 # ── (5) purge des orphelins, et échec fermé ──────────────────────────────────────────
 def purger(subs, vivants, casse=False):
     """Appelle _purge_orphan_subscriptions avec containers doublé. Rend (restants, écrit)."""

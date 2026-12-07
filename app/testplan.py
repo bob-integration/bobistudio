@@ -33,6 +33,7 @@ testplan_bp = Blueprint("testplan", __name__)
 STORE_PATH = "/opt/bobistudio/db_testplan.json"
 LOCK_PATH = STORE_PATH + ".lock"
 _lock = threading.Lock()
+_seed_persisted = False   # builtin merge written once per process (cf. api_tests)
 
 STATUSES = ("untested", "ok", "defect", "progress")
 
@@ -174,6 +175,39 @@ def _drop_attachments(msgs):
 SEVERITES = ("mineur", "majeur", "bloquant")
 ROLES = ("dev", "tester")
 
+# ★ DEVELOPMENT STATE: A SECOND AXIS, OWNED BY THE DEVELOPER. The status above is the tester's
+# verdict and only the tester moves it — so a defect fixed weeks ago stayed "defect" until
+# somebody came back, and the page could not answer "what is left to do?" (measured 2026-11-29:
+# 147 items, 92 "untested", of which dozens were fixed, declined or never started, all alike).
+# This field says where the DEVELOPMENT stands; it never changes the tester's status, and a
+# tester's click never erases it. Closed vocabulary, same rule as the severity: an unknown
+# value is stored as "" rather than written as is.
+#   triage   — reported, to be investigated or answered
+#   fixed    — fixed in the code, waiting for the tester to check again
+#   declined — will not be done (decision), the note says why
+#   deferred — accepted, planned for later
+DEV_STATES = ("triage", "fixed", "declined", "deferred")
+
+
+def set_dev_state(item_id, dev_state, note="", author=""):
+    """Sets (or clears, with "") the development state of an item. Usable from the CLI, like
+    `append_message`; cross-process safe through mutate(). Returns the stored entry, {} when
+    cleared, None when the item does not exist."""
+    dev_state = dev_state if dev_state in DEV_STATES else ""
+
+    def _do(store):
+        if not any(it["id"] == item_id for it in store["items"]):
+            return None
+        st = store["state"].setdefault(item_id, {"status": "untested", "remark": "",
+                                                 "severite": "", "tester": "", "updated": 0})
+        if not dev_state:
+            st.pop("dev", None)
+            return {}
+        st["dev"] = {"state": dev_state, "note": str(note or "")[:600],
+                     "author": str(author or "")[:80], "updated": time.time()}
+        return st["dev"]
+    return mutate(_do)
+
 
 class _Flock:
     def __enter__(self):
@@ -288,9 +322,13 @@ def _summary(store):
     unique force à ouvrir la liste pour décider."""
     st = store["state"]
     out = {"total": len(store["items"]), "ok": 0, "defect": 0, "progress": 0, "untested": 0,
-           "severites": {k: 0 for k in SEVERITES}, "non_qualifies": 0}
+           "severites": {k: 0 for k in SEVERITES}, "non_qualifies": 0,
+           "dev": {k: 0 for k in DEV_STATES}}
     for it in store["items"]:
         e = st.get(it["id"]) or {}
+        dv = (e.get("dev") or {}).get("state")
+        if dv in DEV_STATES:
+            out["dev"][dv] += 1
         s = e.get("status", "untested")
         out[s if s in out else "untested"] += 1
         if s == "defect":
@@ -327,10 +365,19 @@ def tests_page():
 @testplan_bp.route("/api/tests", methods=["GET"])
 @require_login
 def api_tests():
-    store = mutate(lambda s: None)   # persiste la fusion éventuelle des nouveaux builtin
+    global _seed_persisted
+    # The builtin merge is persisted ONCE per process: `_load` redoes it in memory on every read
+    # anyway. It used to run on every GET — read, rewrite and re-read the whole store (1.8 MB),
+    # ~100 ms of GIL every 12 s per open tab, holding up every other request of the orchestrator
+    # (measured 2026-12-05).
+    if not _seed_persisted:
+        mutate(lambda s: None)
+        _seed_persisted = True
     store = _load()
+    from .auth import has_perm
     return jsonify({"items": store["items"], "state": store["state"],
-                    "threads": store.get("threads", {}), "summary": _summary(store)})
+                    "threads": store.get("threads", {}), "summary": _summary(store),
+                    "can_dev": bool(has_perm("settings.edit"))})
 
 
 @testplan_bp.route("/api/plugins/audit", methods=["GET"])
@@ -419,14 +466,38 @@ def api_tests_state():
             return ("err", 404, "item inconnu")
         # Les cases à cocher (`checks`) vivent dans le même état : le statut de l'élément ne les
         # efface pas — elles s'enregistrent case par case (/api/tests/check).
+        prev = store["state"].get(iid) or {}
         store["state"][iid] = {"status": status, "remark": remark, "severite": severite,
                                "tester": tester, "updated": time.time(),
-                               "checks": (store["state"].get(iid) or {}).get("checks") or {}}
+                               "checks": prev.get("checks") or {}}
+        # The development state belongs to the developer: a tester's verdict keeps it.
+        if prev.get("dev"):
+            store["state"][iid]["dev"] = prev["dev"]
         return ("ok", _summary(store))
     res = mutate(_do)
     if res[0] == "err":
         return jsonify({"error": res[2]}), res[1]
     return jsonify({"ok": True, "summary": res[1]})
+
+
+@testplan_bp.route("/api/tests/dev", methods=["POST"])
+@require_perm("settings.edit")
+def api_tests_dev():
+    """Sets the DEVELOPMENT state of an item (see DEV_STATES). Not a tester's gesture: it takes
+    the administration permission. An empty `dev_state` clears it."""
+    data = request.get_json(silent=True) or {}
+    iid = str(data.get("id") or "").strip()
+    if not iid:
+        return jsonify({"error": "id manquant"}), 400
+    dev_state = str(data.get("dev_state") or "").strip().lower()
+    if dev_state and dev_state not in DEV_STATES:
+        return jsonify({"error": "état inconnu"}), 400
+    user = current_user() or {}
+    res = set_dev_state(iid, dev_state, note=data.get("note"),
+                        author=str(data.get("author") or user.get("username") or ""))
+    if res is None:
+        return jsonify({"error": "item inconnu"}), 404
+    return jsonify({"ok": True, "dev": res, "summary": _summary(_load())})
 
 
 @testplan_bp.route("/api/tests/thread", methods=["POST"])

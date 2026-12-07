@@ -28,6 +28,7 @@ import time
 import requests
 
 from . import settings as st
+from . import liveness
 from . import plugins as _plugins
 from . import deploy
 from .database import (db_get_containers, db_get_container, db_get_user_by_id,
@@ -772,10 +773,7 @@ def _reap_once():
 def _reaper_loop():
     while True:
         time.sleep(REAP_INTERVAL)
-        try:
-            _reap_once()
-        except Exception as e:
-            log.warning(f"monitor reaper: {e}")
+        liveness.tick("monitor-reaper", _reap_once, log=log)
 
 
 # ── Auto-suivi de la résolution de la source ──────────────────────────────────
@@ -806,13 +804,11 @@ def _follow_resolution(uid):
 def _follow_loop():
     while True:
         time.sleep(FOLLOW_INTERVAL)
-        for uid in list(_source):
-            if time.time() - _last_used.get(uid, 0) > IDLE_TIMEOUT:
-                continue             # ne suit que les moniteurs récemment actifs
-            try:
-                _follow_resolution(uid)
-            except Exception as e:
-                log.warning(f"monitor follow {uid}: {e}")
+        # ne suit que les moniteurs récemment actifs
+        actifs = [uid for uid in list(_source)
+                  if time.time() - _last_used.get(uid, 0) <= IDLE_TIMEOUT]
+        if liveness.completed(*liveness.each("monitor-follow", actifs, _follow_resolution, log=log)):
+            liveness.beat("monitor-follow")
 
 
 def _seed_idle_clock(now=None):

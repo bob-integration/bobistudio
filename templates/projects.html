@@ -828,7 +828,12 @@ function _projPollStart(pid) {
         if (_projPoll.pid !== pid || !document.getElementById('proj-modal')) return;
         try {
             const r = await fetch('/api/containers');
-            if (r.ok) _projApplyLive(pid, await r.json());
+            if (r.ok) {
+                const list = await r.json();
+                // Shared with scripts.js, whose 5 s poll then skips its own /api/containers.
+                if (typeof updateContainers === 'function') { updateContainers(list); window._containersAt = Date.now(); }
+                _projApplyLive(pid, list);
+            }
         } catch (e) { /* prochain tour */ }
         if (_projPoll.pid !== pid) return;
         const busy = (_restoreCtx && _restoreCtx.running && _restoreCtx.pid === pid) || _projStopping.has(pid);

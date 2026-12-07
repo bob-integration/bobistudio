@@ -333,6 +333,11 @@ _BASE_DEFAULTS = {
     "ptp_enabled":   False,
     "ptp_ifname":    "",             # NIC pour PTP (typiquement la PF SR-IOV)
     "ptp_domain":    127,            # SMPTE 2059-2 par défaut
+    # BMCA of the engine's internal PTP (DPDK full-PF nodes, docs/chantiers/BMCA_LIBMTL.md):
+    # "shadow" computes and publishes the master a BMCA would choose, libmtl keeps its own choice;
+    # "active" lets the BMCA choose, and only the SLAVE port of the pair writes the clock.
+    # Per-node override first. Read at the engine's start (PTP_BMCA): a restart, not a rebuild.
+    "ptp_bmca":      "shadow",
     # PTP multi-NIC : domaine PTP qui discipline l'horloge système (CLOCK_REALTIME). Un seul
     # phc2sys « système » même avec plusieurs domaines. NULL/absent → plus petit domaine actif.
     "ptp_primary_domain": None,
@@ -451,6 +456,10 @@ _BASE_DEFAULTS = {
     # n'a pas été terminé ou explicitement sauté. Tant qu'il est faux, une connexion
     # réussie redirige vers l'assistant.
     "setup_completed":  False,
+    # The « Commissioning » guide: the measured list of what is left to do, kept within reach on
+    # every page from the end of the wizard until an administrator closes it. The wizard's last
+    # screen is all links — following one used to lose the list for good.
+    "setup_guide_open": False,
 
     # Internal image registry (app/registry.py, Zot). Off until a storage is chosen: the product
     # mounts nothing itself, and a dedicated disk or NFS path must BE a mount point.

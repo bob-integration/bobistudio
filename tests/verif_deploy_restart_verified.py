@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# RUNNER: timeout=300
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 BOBI SAS, France
 """Garde : un redéploiement GARANTIT que le processus qui tourne exécute le nouveau script (29/10).
@@ -172,7 +173,7 @@ TERM_IGNORED = ("import signal, time\nsignal.signal(signal.SIGTERM, lambda *a: N
 
 _orig = (deploy.agent_session, deploy.agent_url, deploy.agent_headers)
 if shutil.which("openssl") is None:
-    print("SKIP 1. openssl absent : partie « vrai agent » sautée")
+    print("SKIP(tool): openssl absent - part 1 (real agent under TLS) not run")
 else:
     print("1. Vrai agent sous TLS")
     ag = RealAgent()

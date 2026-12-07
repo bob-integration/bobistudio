@@ -59,7 +59,7 @@ PRELUDE = """
 const DOM={}; const EL=()=>({innerHTML:'',value:'',style:{},dataset:{},
   classList:{add(){},remove(){},contains:()=>false},querySelector:()=>EL(),
   querySelectorAll:()=>[],addEventListener:()=>{},closest:()=>EL()});
-global.window={t:(k,d)=>d||k,addEventListener:()=>{},MXLPoll:()=>0,
+global.window={t:(k,d)=>d||k,addEventListener:()=>{},MXLPoll:()=>0,MXLLive:()=>0,
   localStorage:{getItem:()=>null,setItem:()=>{}},SourceLabels:{refresh(){}}};
 global.document={getElementById:(i)=>(DOM[i]=DOM[i]||EL()),querySelector:()=>null,
   querySelectorAll:()=>[],addEventListener:()=>{},createElement:()=>EL()};

@@ -301,6 +301,13 @@ def cluster_clock_ntp_apply():
     from .. import clocks
     from ..database import db_add_alert
     srv = (request.json or {}).get("servers") or ""
+    refuses = clocks.ntp_servers_list(srv)[1] if isinstance(srv, str) else [srv]
+    if refuses:
+        msg = ("serveur NTP invalide (adresse IP ou nom d'hôte attendu)\u00a0: %s"
+               % ", ".join("%.40r" % (x,) for x in refuses))
+        # `resultats` as well: it is the only field the Clocks panel displays.
+        return jsonify({"ok": False, "error": msg,
+                        "resultats": [{"node": "—", "ok": False, "msg": msg}]}), 400
     res = clocks.appliquer_ntp(srv)
     if srv:
         db_add_alert("alert.net.ntp_source_appliquee", "info", kind="net", params={"srv": srv})

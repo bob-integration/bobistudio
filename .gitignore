@@ -111,3 +111,7 @@ web/bobitools/dist-apercu/
 # Base des médias : vignettes et planches d'images centrales (données d'exécution, comme db_medias.db)
 media_thumbs/
 media_storyboards/
+
+# Instance data, never part of the tree
+deploy_info.json
+testplan_fichiers/

@@ -1325,13 +1325,15 @@ _stop = threading.Event()
 
 
 def _loop():
+    from . import liveness
     while not _stop.is_set():
         try:
             ENGINE.tick()
+            liveness.beat("playout-groups")
         except Exception as e:
             ENGINE.errors += 1
             ENGINE.last_error = "%s: %s" % (type(e).__name__, e)
-            log.exception("playout groups: pass failed")
+            liveness.fail("playout-groups", log, e)        # traceback, at most one per minute
         ENGINE.wake.wait(TICK_S)
         ENGINE.wake.clear()
 
@@ -1347,6 +1349,8 @@ def start():
     except ImportError:
         log.info("playout groups: audio service absent, no mixer views (program protection off)")
     _stop.clear()
+    from . import liveness
+    liveness.arm("playout-groups")
     _thread = threading.Thread(target=_loop, daemon=True, name="playout-groups")
     _thread.start()
     log.info("playout groups: engine started (tick %.2f s, member poll %.1f s, take timeout %.1f s)",
@@ -1354,6 +1358,8 @@ def start():
 
 
 def stop():
+    from . import liveness
+    liveness.disarm("playout-groups")
     _stop.set()
 
 

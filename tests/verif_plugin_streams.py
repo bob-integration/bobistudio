@@ -229,7 +229,7 @@ try:
     ok(pct(latc, .95) < 30, "GET cheroot (mode tls) : latence ajoutée p95 < 30 ms", "p95=%.1f" % pct(latc, .95))
     csrv.stop()
 except ImportError:
-    print("  (cheroot absent : non mesuré)")
+    print("  SKIP(tool): cheroot absent - TLS-mode latency not run")
 
 # fermeture de l'amont à la déconnexion, prouvée sans dépendre du ramasse-miettes
 class FakeRaw:

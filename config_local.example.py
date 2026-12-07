@@ -7,7 +7,7 @@
 # Copier ce fichier en config_local.py et remplir les valeurs.
 
 # Full-Docker, host-ops PAR-NŒUD : les hôtes (SSH par clé autorisée) sont déclarés via
-# Déploiement → Nœuds (table `nodes`). Plus de PROXMOX_* ici.
+# Déploiement → Ajouter un nœud (table `nodes`). Plus de PROXMOX_* ici.
 
 # Réseau des containers : la carte parent macvlan ET le VLAN (si trunk) se règlent PAR NŒUD
 # (carte du nœud, onglet Nœuds). Le subnet/passerelle/pool d'IP restent des réglages cluster (UI).

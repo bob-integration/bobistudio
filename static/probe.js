@@ -208,11 +208,15 @@
     });
   }
 
+  // The sender list only fills a selector and costs an NMOS aggregate over every 2110 engine:
+  // re-read every 30 s, not at each 3 s pass (the probe cards, which need the 3 s, still get it).
+  var SENDERS_EVERY_MS = 30000, sendersAt = null;   // null = never read: read at the first pass
   function refresh() {
-    Promise.all([api("/api/probe/engines", {}), api("/api/probe/senders", {})])
+    var wantSenders = sendersAt === null || Date.now() - sendersAt > SENDERS_EVERY_MS;
+    Promise.all([api("/api/probe/engines", {}), wantSenders ? api("/api/probe/senders", {}) : null])
       .then(function (res) {
-        var eng = res[0].j || {}, snd = res[1].j || {};
-        senders = snd.senders || [];
+        var eng = res[0].j || {};
+        if (res[1]) { senders = (res[1].j || {}).senders || []; sendersAt = Date.now(); }
         nodes = eng.nodes || [];
         fillNodeSelect();
         renderCards(eng.probes || []);
@@ -288,7 +292,7 @@
     if ($("pm-kind") && $("pm-kind").value) q.push("kind=" + encodeURIComponent($("pm-kind").value));
     Promise.all([
       api("/api/probe/events?" + q.join("&"), {}),
-      api("/api/probe/monitor", {})
+      api("/api/probe/monitor?only=watched", {})
     ]).then(function (res) {
       renderTimeline((res[0].j || {}).events || []);
       watchedChips((res[1].j || {}).watched || []);

@@ -52,6 +52,25 @@
   .tp-sevbtn.act.bloquant { background:#7a1f1f; color:#ffd6d6; border-color:#a33; }
   /* Un défaut BLOQUANT se voit sans lire : la barre de gauche s'épaissit. */
   .tp-item.sev-bloquant { border-left-width:8px; border-left-color:#e05555; }
+  /* État côté DÉVELOPPEMENT : un second axe, à côté du verdict du testeur. Une ligne à part,
+     sous le titre, pour qu'on lise d'un coup d'œil « corrigé, à retester » sans ouvrir le fil. */
+  .tp-dev { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:6px; font-size:12px; }
+  .tp-dev-lbl { color:#8a8d94; }
+  .tp-dev-badge { padding:2px 9px; border-radius:999px; font-weight:600; border:1px solid #3a3d42;
+                  background:#26282d; color:#b8bcc2; }
+  .tp-dev-badge.triage   { background:#3a3413; color:#e6cf6a; border-color:#7a6f2c; }
+  .tp-dev-badge.fixed    { background:#12303f; color:#8fd0f0; border-color:#2c5f7a; }
+  .tp-dev-badge.declined { background:#2b2b2f; color:#a9adb3; border-color:#4a4d52; }
+  .tp-dev-badge.deferred { background:#2c2440; color:#c3adf0; border-color:#54437a; }
+  .tp-dev-note { color:#c9cdd2; flex:1 1 260px; line-height:1.4; }
+  .tp-dev-when { color:#80868c; }
+  .tp-dev select, .tp-dev input { padding:4px 7px; border-radius:6px; font-size:12px;
+        border:1px solid var(--border,#444); background:var(--bg,#222); color:inherit; }
+  .tp-dev input { flex:1 1 260px; min-width:160px; }
+  .tp-pill.dev-triage   { background:#3a3413; color:#e6cf6a; border-color:#7a6f2c; cursor:pointer; }
+  .tp-pill.dev-fixed    { background:#12303f; color:#8fd0f0; border-color:#2c5f7a; cursor:pointer; }
+  .tp-pill.dev-declined { background:#2b2b2f; color:#a9adb3; border-color:#4a4d52; cursor:pointer; }
+  .tp-pill.dev-deferred { background:#2c2440; color:#c3adf0; border-color:#54437a; cursor:pointer; }
   /* Gestes à vérifier d'un élément : une case (catalogue, .ctl-switch) + un commentaire par geste. */
   .tp-steps { margin-top:8px; display:flex; flex-direction:column; gap:5px; }
   .tp-steps-head { font-size:12px; color:#8a8d94; }
@@ -253,6 +272,15 @@
       <option value="any">avec discussion</option>
       <option value="none">sans discussion</option>
     </select>
+    <label for="tp-filter-dev">Développement&nbsp;:</label>
+    <select id="tp-filter-dev">
+      <option value="all">tous</option>
+      <option value="triage">à instruire</option>
+      <option value="fixed">corrigé, à retester</option>
+      <option value="declined">refusé</option>
+      <option value="deferred">reporté</option>
+      <option value="none">sans état</option>
+    </select>
     <button type="button" id="tp-expand">tout déplier</button>
     <button type="button" id="tp-collapse">tout replier</button>
     <span class="tp-grow"></span>
@@ -311,6 +339,11 @@
   const testerEl = document.getElementById("tp-tester");
   const filterEl = document.getElementById("tp-filter-sel");
   const discEl   = document.getElementById("tp-filter-disc");
+  const devEl    = document.getElementById("tp-filter-dev");
+  // État côté développement (app/testplan.py : DEV_STATES). Second axe, à côté du verdict.
+  const DEV_ORDER  = ["triage","fixed","declined","deferred"];
+  const DEV_LABELS = { triage:"À instruire", fixed:"Corrigé, à retester",
+                       declined:"Refusé", deferred:"Reporté" };
   const gotoEl   = document.getElementById("tp-goto");
   const cntEl    = document.getElementById("tp-unread-count");
   testerEl.value = localStorage.getItem("tp_tester") || "";
@@ -361,6 +394,16 @@
     tot.className = "tp-pill untested";
     tot.textContent = "Total : " + (s.total || 0);
     sumEl.appendChild(tot);
+    // Compteurs du second axe : un clic pose le filtre correspondant.
+    DEV_ORDER.forEach(k => {
+      const n = (s.dev || {})[k] || 0;
+      if (!n) return;
+      const span = document.createElement("span");
+      span.className = "tp-pill dev-" + k;
+      span.textContent = DEV_LABELS[k] + " : " + n;
+      span.onclick = () => { devEl.value = (devEl.value === k ? "all" : k); render(); };
+      sumEl.appendChild(span);
+    });
   }
 
   function postJSON(url, body) {
@@ -415,6 +458,8 @@
   function retenu(it) {
     const st = (DATA.state[it.id] || {}).status || "untested";
     if (filterEl.value !== "all" && st !== filterEl.value) return false;
+    const dv = ((DATA.state[it.id] || {}).dev || {}).state || "";
+    if (devEl.value === "none" ? dv !== "" : (devEl.value !== "all" && dv !== devEl.value)) return false;
     const msgs = DATA.threads[it.id] || [];
     switch (discEl.value) {
       case "unread": return hasUnread(it.id, msgs);
@@ -563,6 +608,78 @@
     return box;
   }
 
+  /* État côté développement. Tout le monde le LIT ; seul un compte qui a la permission
+     d'administration le pose (le serveur refuse les autres, ce masquage n'est qu'une politesse). */
+  function setDev(it, devState, note) {
+    return postJSON("/api/tests/dev", { id: it.id, dev_state: devState, note: note,
+                                        author: testerEl.value.trim() }).then(j => {
+      if (j && j.ok) {
+        const cur = DATA.state[it.id] || (DATA.state[it.id] = { status: "untested" });
+        if (j.dev && j.dev.state) cur.dev = j.dev; else delete cur.dev;
+        renderSummary(j.summary);
+      }
+      editing.delete("dev-" + it.id);
+      render();
+    });
+  }
+
+  function renderDev(it, st) {
+    const dev = st.dev || {};
+    if (!dev.state && !DATA.can_dev) return null;
+    const row = document.createElement("div");
+    row.className = "tp-dev";
+    const lbl = document.createElement("span");
+    lbl.className = "tp-dev-lbl";
+    lbl.textContent = "Développement :";
+    row.appendChild(lbl);
+    if (DATA.can_dev) {
+      const sel = document.createElement("select");
+      sel.id = "devsel-" + it.id;
+      [["", "—"]].concat(DEV_ORDER.map(k => [k, DEV_LABELS[k]])).forEach(([v, t]) => {
+        const o = document.createElement("option");
+        o.value = v; o.textContent = t; o.selected = (v === (dev.state || ""));
+        sel.appendChild(o);
+      });
+      const note = document.createElement("input");
+      note.type = "text"; note.id = "devnote-" + it.id; note.maxLength = 600;
+      note.placeholder = "Note : commit, raison du refus, échéance…";
+      note.value = dev.note || "";
+      const pause = () => editing.add("dev-" + it.id);
+      sel.addEventListener("focus", pause);
+      note.addEventListener("focus", pause);
+      sel.addEventListener("change", () => setDev(it, sel.value, note.value));
+      note.addEventListener("blur", () => {
+        if (note.value !== (dev.note || "") && sel.value) setDev(it, sel.value, note.value);
+        else editing.delete("dev-" + it.id);
+      });
+      sel.addEventListener("blur", () => {
+        if (document.activeElement !== note) editing.delete("dev-" + it.id);
+      });
+      row.appendChild(sel);
+      row.appendChild(note);
+    } else {
+      const b = document.createElement("span");
+      b.className = "tp-dev-badge " + dev.state;
+      b.textContent = DEV_LABELS[dev.state] || dev.state;
+      row.appendChild(b);
+      if (dev.note) {
+        const n = document.createElement("span");
+        n.className = "tp-dev-note"; n.textContent = dev.note;
+        row.appendChild(n);
+      }
+    }
+    if (dev.state && dev.updated) {
+      const w = document.createElement("span");
+      w.className = "tp-dev-when";
+      // Un verdict posé APRÈS la correction la confirme ou la contredit : on le dit, pour
+      // qu'un « corrigé » suivi d'un « défaut » ne se lise pas comme une affaire classée.
+      const apres = dev.state === "fixed" && (st.updated || 0) > dev.updated;
+      w.textContent = fmtTime(dev.updated) + (apres ? " · verdict du testeur postérieur" : "");
+      row.appendChild(w);
+    }
+    return row;
+  }
+
   function renderItem(it) {
     const st = DATA.state[it.id] || {};
     const status = st.status || "untested";
@@ -589,6 +706,8 @@
       d.className = "tp-detail"; d.textContent = it.detail;
       div.appendChild(d);
     }
+    const devRow = renderDev(it, st);
+    if (devRow) div.appendChild(devRow);
     if ((it.steps || []).length) div.appendChild(renderSteps(it, st));
 
     const row = document.createElement("div");
@@ -1139,6 +1258,7 @@
 
   filterEl.addEventListener("change", render);
   discEl.addEventListener("change", render);
+  devEl.addEventListener("change", render);
 
   document.getElementById("tp-unread-next").onclick = () => allerNonLu(+1);
   document.getElementById("tp-unread-prev").onclick = () => allerNonLu(-1);

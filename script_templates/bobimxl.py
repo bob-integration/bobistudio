@@ -760,7 +760,7 @@ class Writer:
         self.created = bool(created.value)
         _live_writers.add(self)          # cf. index_report()
 
-    def next_index(self, src_index=None, lookahead=0):
+    def next_index(self, src_index=None, lookahead=0, on_grid=False):
         """Index du prochain grain de sortie — **LE point unique où il se calcule**, pour toute la
         flotte. Un plugin ne doit JAMAIS refaire ce calcul chez lui : ni compteur maison, ni appel
         direct à mxlGetCurrentIndex, ni recopie brute de l'index d'une entrée.
@@ -890,6 +890,16 @@ class Writer:
         if candidat and lookahead:
             candidat += int(lookahead)
         nxt = max(candidat, self._counter + 1)
+        # `on_grid=True`: the caller composes the grain OF THIS grid slot (multiview flow cadence).
+        # If that slot is already written (a late tick, then an on-time one), return the GRID index
+        # anyway — open_grain drops it (scratch, counted in grains_dropped) — instead of taking
+        # the next one: `max(grid, last + 1)` stayed one slot ahead FOREVER after a single tick
+        # late by more than half a period (shards of dl380-1, 2026-12-04: output Y published
+        # during slot Y-1, stage delay +1). Counter untouched.
+        if on_grid and candidat and src_index is None and self.index_mode == "tai" \
+                and not lookahead and nxt > candidat:
+            self.index_ahead = 0
+            return candidat
         if candidat and src_index is None and self.index_mode == "tai":
             ahead = nxt - candidat
             if ahead > self.INDEX_BAND:
@@ -3562,6 +3572,38 @@ def _mvk_load():
             _MVK_HAS_KEY = True
         except AttributeError:
             _MVK_HAS_KEY = False
+        # ABI 9: area-filter reduction + placement (multiview box filter). Tolerant.
+        global _MVK_HAS_BOX
+        try:
+            for fn in ("mvk_box_u8", "mvk_box_u16"):
+                f = getattr(lib, fn)
+                f.restype = _i32
+                f.argtypes = [ctypes.c_void_p, _pd, ctypes.c_void_p, _pd, _i32, _i32, _i32, _i32]
+            _MVK_HAS_BOX = True
+        except AttributeError:
+            _MVK_HAS_BOX = False
+        # ABI 10: the same box, read straight from the two fields of an interlaced frame.
+        global _MVK_HAS_BOX_FIELDS
+        try:
+            for fn in ("mvk_box_fields_u8", "mvk_box_fields_u16"):
+                f = getattr(lib, fn)
+                f.restype = _i32
+                f.argtypes = [ctypes.c_void_p, _pd, ctypes.c_void_p, ctypes.c_void_p, _pd,
+                              _i32, _i32, _i32, _i32]
+            _MVK_HAS_BOX_FIELDS = True
+        except AttributeError:
+            _MVK_HAS_BOX_FIELDS = False
+        # ABI 11: box at gathered blocks (non-integer ratio), progressive or from two fields.
+        global _MVK_HAS_BOX_IDX
+        try:
+            for fn in ("mvk_box_idx_fields_u8", "mvk_box_idx_fields_u16"):
+                f = getattr(lib, fn)
+                f.restype = _i32
+                f.argtypes = [ctypes.c_void_p, _pd, ctypes.c_void_p, ctypes.c_void_p, _pd,
+                              _i32, _i32, ctypes.c_void_p, _i32, ctypes.c_void_p, _i32, _i32]
+            _MVK_HAS_BOX_IDX = True
+        except AttributeError:
+            _MVK_HAS_BOX_IDX = False
         try:
             n = int(os.environ.get("BOBI_MVK_THREADS") or 0)
         except ValueError:
@@ -3737,6 +3779,106 @@ def mvk_mixmap_into(dst, a, b, mask, m_colstep=1):
 
 
 _MVK_HAS_KEY = False
+_MVK_HAS_BOX = False
+
+
+def mvk_box_into(dst, src, sy, sx):
+    """dst[r, c] <- rounded mean of the sy x sx block of `src` at (r*sy, c*sx), in ONE pass
+    (ABI 9). Bit-exact with the multiview `_box_reduce`: exact sum, + n//2, floor division.
+    dst = canvas bbox view (h, w); src = plane with at least h*sy rows and w*sx columns, last axis
+    contiguous. False if not applicable (old .so, dtype/shape, n outside [2, 256]) -> numpy."""
+    lib = _mvk_load()
+    if lib is None or not _MVK_HAS_BOX:
+        return False
+    dt = (np.uint8,) if dst.dtype == np.uint8 else (np.uint16,)
+    if not (_mvk_ok2d(dst, dt) and _mvk_ok2d(src, dt)) or src.dtype != dst.dtype:
+        return False
+    h, w = dst.shape
+    sy, sx = int(sy), int(sx)
+    if sy < 1 or sx < 1 or src.shape[0] < h * sy or src.shape[1] < w * sx:
+        return False
+    fn = lib.mvk_box_u8 if dst.dtype == np.uint8 else lib.mvk_box_u16
+    return bool(fn(dst.ctypes.data, dst.strides[0] // dst.itemsize,
+                   src.ctypes.data, src.strides[0] // src.itemsize, sy, sx, h, w))
+
+
+_MVK_HAS_BOX_FIELDS = False
+
+
+def mvk_box_fields_into(dst, top, bot, sy, sx):
+    """mvk_box_into of the frame woven from two fields — without weaving it (ABI 10).
+    Row k of the woven frame is top[k // 2] (k even) or bot[k // 2] (k odd): bit-exact with
+    `mvk_box_into(dst, weave(top, bot), sy, sx)`. top/bot = the two field planes, same shape,
+    dtype and row stride, last axis contiguous (views on the grains). False if not applicable
+    (older .so, dtype/shape/stride mismatch, n outside [2, 256]) -> the caller weaves."""
+    lib = _mvk_load()
+    if lib is None or not _MVK_HAS_BOX_FIELDS:
+        return False
+    dt = (np.uint8,) if dst.dtype == np.uint8 else (np.uint16,)
+    if not (_mvk_ok2d(dst, dt) and _mvk_ok2d(top, dt) and _mvk_ok2d(bot, dt)):
+        return False
+    if top.dtype != dst.dtype or bot.dtype != dst.dtype or top.shape != bot.shape \
+            or top.strides[0] != bot.strides[0]:
+        return False
+    h, w = dst.shape
+    sy, sx = int(sy), int(sx)
+    if sy < 1 or sx < 1 or 2 * top.shape[0] < h * sy or top.shape[1] < w * sx:
+        return False
+    fn = lib.mvk_box_fields_u8 if dst.dtype == np.uint8 else lib.mvk_box_fields_u16
+    return bool(fn(dst.ctypes.data, dst.strides[0] // dst.itemsize, top.ctypes.data,
+                   bot.ctypes.data, top.strides[0] // top.itemsize, sy, sx, h, w))
+
+
+_MVK_HAS_BOX_IDX = False
+
+
+def _mvk_box_idx(dst, top, bot, fstride, rows, cols, sy, sx, ri, ci):
+    lib = _mvk_load()
+    if lib is None or not _MVK_HAS_BOX_IDX:
+        return False
+    h, w = dst.shape
+    sy, sx = int(sy), int(sx)
+    if sy < 1 or sx < 1 or sy * sx > 256:
+        return False
+    ri = np.ascontiguousarray(ri, dtype=np.int32)
+    ci = np.ascontiguousarray(ci, dtype=np.int32)
+    if ri.shape != (h,) or ci.shape != (w,) or h == 0 or w == 0:
+        return False
+    if int(ri.min()) < 0 or int(ci.min()) < 0:
+        return False
+    in_w = (int(ci.max()) + 1) * sx
+    if (int(ri.max()) + 1) * sy > rows or in_w > cols:
+        return False
+    fn = lib.mvk_box_idx_fields_u8 if dst.dtype == np.uint8 else lib.mvk_box_idx_fields_u16
+    return bool(fn(dst.ctypes.data, dst.strides[0] // dst.itemsize, top, bot, fstride, sy, sx,
+                   ri.ctypes.data, h, ci.ctypes.data, w, in_w))
+
+
+def mvk_box_idx_into(dst, src, sy, sx, ri, ci):
+    """dst[r, c] <- rounded mean of the sy x sx block of `src` at (ri[r]*sy, ci[c]*sx) (ABI 11).
+    Bit-exact with `_box_reduce(src, sy, sx)[np.ix_(ri, ci)]` — the multiview's box path at a
+    NON-INTEGER ratio — without materialising the reduced plane. sy = sx = 1 is a plain gather.
+    False if not applicable (older .so, dtype/shape, an index out of range) -> numpy."""
+    dt = (np.uint8,) if dst.dtype == np.uint8 else (np.uint16,)
+    if not (_mvk_ok2d(dst, dt) and _mvk_ok2d(src, dt)) or src.dtype != dst.dtype:
+        return False
+    st = src.strides[0] // src.itemsize
+    return _mvk_box_idx(dst, src.ctypes.data, src.ctypes.data + src.strides[0], 2 * st,
+                        src.shape[0], src.shape[1], sy, sx, ri, ci)
+
+
+def mvk_box_idx_fields_into(dst, top, bot, sy, sx, ri, ci):
+    """mvk_box_idx_into of the frame woven from two fields, without weaving it (ABI 11): row k
+    of the woven frame is top[k // 2] (k even) or bot[k // 2] (k odd). top/bot: same shape, dtype
+    and row stride, last axis contiguous. False if not applicable -> the caller weaves."""
+    dt = (np.uint8,) if dst.dtype == np.uint8 else (np.uint16,)
+    if not (_mvk_ok2d(dst, dt) and _mvk_ok2d(top, dt) and _mvk_ok2d(bot, dt)):
+        return False
+    if top.dtype != dst.dtype or bot.dtype != dst.dtype or top.shape != bot.shape \
+            or top.strides[0] != bot.strides[0]:
+        return False
+    return _mvk_box_idx(dst, top.ctypes.data, bot.ctypes.data, top.strides[0] // top.itemsize,
+                        2 * top.shape[0], top.shape[1], sy, sx, ri, ci)
 
 
 def mvk_has_key():

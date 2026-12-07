@@ -49,6 +49,7 @@ import threading
 import time
 
 from . import node_driver
+from . import remote_cmd as _rc
 from .database import DB_PATH, db_get_nodes
 
 log = logging.getLogger(__name__)
@@ -442,6 +443,16 @@ def _etat_source(node, serveur):
     return {"serveur": serveur, "code": "absente", "libelle": "pas dans la liste de chrony"}
 
 
+def ntp_servers_list(serveurs):
+    """Splits the `ntp_servers` setting (commas or blanks) → (valid entries, refused entries).
+    A valid entry is an IP literal or a DNS host name."""
+    noms, refuses = [], []
+    for x in (serveurs or "").replace(",", " ").split():
+        ok = _rc.safe_host(x)
+        (noms if ok else refuses).append(ok or x)
+    return noms, refuses
+
+
 def appliquer_ntp(serveurs):
     """Pose la source NTP commune sur tous les nœuds qui tiennent leur heure de chrony.
 
@@ -451,17 +462,24 @@ def appliquer_ntp(serveurs):
     sélectionné une source, au lieu de supposer que l'écriture a suffi."""
     from .database import db_get_nodes
     from . import settings as _s
+    # The list ends up in a command line run on every node and in their chrony configuration:
+    # each entry must be an address or a host name, and nothing is stored or applied otherwise.
+    noms, refuses = ntp_servers_list(serveurs)
+    if refuses:
+        return [{"node": "—", "ok": False,
+                 "msg": "serveur NTP invalide (adresse IP ou nom d'hôte attendu)\u00a0: %s"
+                        % ", ".join("%.40r" % x for x in refuses)}]
     _s.set("ntp_servers", serveurs or "")
-    lignes = "\n".join("server %s iburst" % x.strip()
-                        for x in (serveurs or "").replace(",", " ").split() if x.strip())
+    lignes = ["server %s iburst" % x for x in noms]
     res = []
     for node in db_get_nodes():
         if _a_un_moteur_2110(node) and not _horloge_systeme_libre(node):
             res.append({"node": node.get("name"), "ok": None, "msg": "nœud 2110 : heure du grandmaster, non concerné"})
             continue
-        cmd = ("mkdir -p /etc/chrony/sources.d && printf '%s\n' > /etc/chrony/sources.d/bobi.sources "
+        cmd = ("mkdir -p /etc/chrony/sources.d && %s > /etc/chrony/sources.d/bobi.sources "
                "&& (chronyc reload sources >/dev/null 2>&1 || systemctl restart chrony) "
-               "&& sleep 2 && chronyc -n sources 2>/dev/null | tail -n +3 | wc -l || true") % lignes
+               "&& sleep 2 && chronyc -n sources 2>/dev/null | tail -n +3 | wc -l || true"
+               ) % _rc.quote_argv(["printf", "%s\n", *lignes])
         try:
             rc, out, err = node_driver.host_exec(node, cmd, timeout=60)
             nb = int((out or "0").strip().splitlines()[-1] or 0)
@@ -481,14 +499,15 @@ def appliquer_ntp(serveurs):
             a_chrony = _sp.run(["/bin/sh", "-c", "command -v chronyd >/dev/null && echo oui"],
                                capture_output=True, text=True, timeout=10).stdout.strip() == "oui"
             if a_chrony:
-                cmd = ("mkdir -p /etc/chrony/sources.d && printf '%s\\n' > /etc/chrony/sources.d/bobi.sources "
+                cmd = ("mkdir -p /etc/chrony/sources.d && %s > /etc/chrony/sources.d/bobi.sources "
                        "&& (chronyc reload sources >/dev/null 2>&1 || systemctl restart chrony) "
-                       "&& sleep 2 && chronyc -n sources 2>/dev/null | tail -n +3 | wc -l") % lignes
+                       "&& sleep 2 && chronyc -n sources 2>/dev/null | tail -n +3 | wc -l"
+                       ) % _rc.quote_argv(["printf", "%s\n", *lignes])
             else:
-                liste = " ".join(x.strip() for x in (serveurs or "").replace(",", " ").split() if x.strip())
                 cmd = ("mkdir -p /etc/systemd/timesyncd.conf.d && "
-                       "printf '[Time]\\nNTP=%s\\n' > /etc/systemd/timesyncd.conf.d/bobi.conf && "
-                       "systemctl restart systemd-timesyncd && echo 1") % liste
+                       "%s > /etc/systemd/timesyncd.conf.d/bobi.conf && "
+                       "systemctl restart systemd-timesyncd && echo 1"
+                       ) % _rc.quote_argv(["printf", "[Time]\nNTP=%s\n", " ".join(noms)])
             r = _sp.run(["/bin/sh", "-c", cmd], capture_output=True, text=True, timeout=60)
             nb = int((r.stdout or "0").strip().splitlines()[-1] or 0)
             res.append({"node": "orchestrateur", "ok": nb > 0,
@@ -1045,6 +1064,8 @@ def etat(force=False):
         _force = float(_st.get("clock_local_offset_us") or 0)
     except Exception:
         _force = 0
+    if _alertes_actives():
+        _alert_2110_grid(noeuds, par_id0)
     data = {"nodes": noeuds, "ecart_max_ms": ecart_max, "fps_reference": _fps_reference(),
             "referent": (referent or {}).get("name"),
             "ntp_servers": (lambda: __import__("app.settings", fromlist=["get"]).get("ntp_servers") or "")(),
@@ -1064,6 +1085,48 @@ def etat(force=False):
     with _lock:
         _cache["ts"] = time.time(); _cache["data"] = data
     return data
+
+
+# ─── External witness of a 2110 node's time (2026-12-04) ──────────────────────────────────────
+#
+# dl-360-1 ran for hours with CLOCK_REALTIME 76.6 ms off TAI and its 2110 outputs 76.4 ms late,
+# while its engine reported "locked, -6 ns": the engine judges itself against its own NIC timer,
+# and that timer was the thing that had moved. Only a clock OUTSIDE the node could see it. The
+# controller's is one: its NTP holds well under a millisecond, and the agent exchange measures the
+# node against it within a few hundred microseconds. One grain (the inter-node threshold above) is
+# far too loose for a node that paces packets, so a 2110 node gets its own threshold.
+GRID_2110_MS = 1.0
+_GRID_2110_CONFIRM = 2          # consecutive samples before raising or clearing: one slow exchange is not a fault
+_grid_2110 = {}                 # node id -> {"bad": bool, "streak": int}
+
+
+def _alert_2110_grid(noeuds, nodes_by_id):
+    """Alert, on transitions only, when a node with a 2110 engine is off the controller's TAI by
+    more than GRID_2110_MS. A sample whose uncertainty does not let it decide is skipped."""
+    from .database import db_add_alert
+    for n in noeuds:
+        nid = n.get("id")
+        node = nodes_by_id.get(nid) if isinstance(nid, int) else None
+        if not node or not n.get("joignable") or n.get("mesure") != "agent_natif":
+            continue
+        off = n.get("ecart_ms")
+        unc = n.get("incertitude_ms")
+        if off is None or unc is None or unc >= GRID_2110_MS / 2 or not _a_un_moteur_2110(node):
+            continue
+        st = _grid_2110.setdefault(nid, {"bad": False, "streak": 0})
+        bad = abs(off) > GRID_2110_MS
+        st["streak"] = st["streak"] + 1 if bad != st["bad"] else 0
+        if st["streak"] < _GRID_2110_CONFIRM:
+            continue
+        st["bad"], st["streak"] = bad, 0
+        params = {"nname": n.get("name") or nid, "ms": "%+.1f" % off, "seuil": "%g" % GRID_2110_MS}
+        try:
+            if bad:
+                db_add_alert("alert.ptp.tai_off_grid", "error", node_id=nid, kind="ptp", params=params)
+            else:
+                db_add_alert("alert.ptp.tai_back_on_grid", "info", node_id=nid, kind="ptp", params=params)
+        except Exception as e:
+            log.warning("clocks: 2110 grid alert failed for %s (%s)", n.get("name"), e)
 
 
 def resume():
@@ -1125,8 +1188,7 @@ def appliquer_ntp_tai(node_id):
     # Sources du site (réglage `ntp_servers`, celles qu'`appliquer_ntp` pose ailleurs) : sans elles
     # chrony part sur le pool Debian, autre référence que le reste du cluster.
     from . import settings as _s
-    sources = "\n".join("server %s iburst" % x.strip()
-                         for x in (_s.get("ntp_servers") or "").replace(",", " ").split() if x.strip())
+    sources = "\n".join("server %s iburst" % x for x in ntp_servers_list(_s.get("ntp_servers"))[0])
     cmd = ("set -e; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq chrony >/dev/null 2>&1; "
            "mkdir -p /etc/chrony/conf.d /etc/chrony/sources.d; "
            "cat > /etc/chrony/conf.d/bobi-tai.conf <<'EOF'\n" + conf + "\nEOF\n")

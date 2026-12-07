@@ -62,6 +62,8 @@ def sonde(liste=RELEVE_REEL, tool=True, list_rc=0, noeuds=12, boot=BOOT, flashe=
         "built": (0, str(built)),
         "kernel": (0, noyau),
         "preempt_rt": (1, ""),            # non-RT node (cf. verif_pilote_blackmagic_rt.py)
+        "rt_src": (1, ""),                # header unread: the RT fix is not in play here
+        "arch": (0, "amd64"),
     }
     bm._marqueur_lu = lambda: flashe          # noqa: SLF001 — on injecte le marqueur
     return lambda nom: reponses[nom]

@@ -290,7 +290,7 @@ Tout bouton, fader, rotatif, vu-mètre, afficheur ou bouton de bus de mélangeur
 - **Groupes horizontaux:** envelopper dans `label.toggle-inline` (inline-flex, gap `7px`, weight 500, texte `var(--text)`).
 
 ### Nav Réglages à 2 niveaux (templates/settings.html)
-- **Niveau 0 — groupes:** rangée `.tabs.set-groups` des groupes de haut niveau (Général, Cluster & Réseau, Nœuds & Matériel, Signal & Format, Labels & Tally, Alarmes, Médias, NMOS, Protocoles & Pupitres, Système — `SET_GROUPS` dans `templates/settings.html` fait foi ; les libellés sont les clés `settings.group.*`).
+- **Niveau 0 — groupes:** rangée `.tabs.set-groups` des groupes de haut niveau (Général, Cluster & Réseau, Nœuds & Matériel, Signal & Format, Labels & Tally, Alarmes, Médias, Plugins, NMOS, Protocoles & Pupitres, Système — `SET_GROUPS` dans `templates/settings.html` fait foi ; les libellés sont les clés `settings.group.*`).
 - **Niveau 1 — onglets:** rangée `.tabs.set-subnav` des onglets existants, **filtrée** au groupe actif par `switchSetGroup()` (mapping `SET_GROUPS` → `SET_TABS`, permissions respectées). Les sous-onglets internes des pages restent inchangés.
 - **Style:** les deux niveaux réutilisent le composant Tabs standard ; aucun style bespoke.
 

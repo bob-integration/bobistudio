@@ -631,17 +631,7 @@ async function rafraichirHome() {
     try {
         const r = await fetch('/api/home/summary');
         if (!r.ok) throw new Error('HTTP ' + r.status);
-        const j = await r.json();
-        failCount = 0;
-        // (idem : c'est MXLConnexion qui pose et retire le voile)
-        renderHealth(j);
-        renderAttention(j);
-        renderStats(j.stats);
-        renderPipelineDiagram(j.containers || {});
-        renderAlerts(j.alerts);
-        const now = new Date();
-        document.getElementById('home-updated').textContent =
-            window.t('home.updated_at') + ' ' + now.toLocaleTimeString();
+        _applyHomeDoc(await r.json());
     } catch (e) {
         failCount += 1;
         // (le voile « données périmées » appartient au témoin global, cf. MXLConnexion)
@@ -650,10 +640,22 @@ async function rafraichirHome() {
             + (failCount >= 3 ? ' · ' + window.t('home.stale') : '');
     }
 }
+function _applyHomeDoc(j) {
+    failCount = 0;
+    // (idem : c'est MXLConnexion qui pose et retire le voile)
+    renderHealth(j);
+    renderAttention(j);
+    renderStats(j.stats);
+    renderPipelineDiagram(j.containers || {});
+    renderAlerts(j.alerts);
+    const now = new Date();
+    document.getElementById('home-updated').textContent =
+        window.t('home.updated_at') + ' ' + now.toLocaleTimeString();
+}
 
-// Poll SANS RECOUVREMENT (cf. window.MXLPoll dans layout.html) : `/api/home/summary` coûte ~180 ms
-// de CPU serveur ; avec setInterval, une réponse plus lente que les 2 s empilait les requêtes et
-// saturait l'orchestrateur pour TOUTES les pages. MXLPoll déclenche la 1re passe lui-même.
-window.MXLPoll(rafraichirHome, 2000);
+// The summary is PUSHED (window.MXLLive, cf. layout.html): `/api/home/summary` costs ~180 ms of
+// server CPU, now spent once for every open home screen instead of once per screen. While the
+// stream is not open, the former poll SANS RECOUVREMENT (MXLPoll) takes over.
+window.MXLLive('/api/home/summary/stream', _applyHomeDoc, rafraichirHome, 2000);
 </script>
 {% endblock %}

@@ -1535,13 +1535,13 @@ def start_triggers():
     if _trig_thread and _trig_thread.is_alive():
         return
     _trig_stop.clear()
+    from . import liveness
+    liveness.arm("triggers-poller")
 
     def _loop():
         while not _trig_stop.wait(TRIGGER_POLL_S):
-            try:
-                _triggers_tick()
-            except Exception as e:   # ceinture ET bretelles : le poller survit à tout
-                log.debug("triggers : tick en échec : %s", e)
+            # ceinture ET bretelles : le poller survit à tout (failure logged, beat withheld)
+            liveness.tick("triggers-poller", _triggers_tick, log=log)
 
     _trig_thread = threading.Thread(target=_loop, daemon=True, name="triggers-poller")
     _trig_thread.start()
@@ -1555,6 +1555,8 @@ def stop_triggers():
     fader_triggers = _fader_triggers()
     if fader_triggers:
         fader_triggers.stop()
+    from . import liveness
+    liveness.disarm("triggers-poller")
     _trig_stop.set()
     if _trig_thread:
         _trig_thread.join(timeout=3)

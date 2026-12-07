@@ -404,11 +404,9 @@ def start_sampler():
         return _sampler
 
     def _loop():
+        from . import liveness
         while True:
-            try:
-                sample_once()
-            except Exception as ex:                                      # noqa: BLE001
-                log.warning("web threads: sampler tick failed: %s", ex)
+            liveness.tick("http-conn-sampler", sample_once, log=log)
             time.sleep(SAMPLE_S)
     _sampler = threading.Thread(target=_loop, daemon=True, name="http-conn-sampler")
     _sampler.start()
@@ -462,6 +460,24 @@ def _hub():
         return {}
 
 
+def _live_topics():
+    """Live topics (app/live_topics.py): one computation pushed to every open screen."""
+    try:
+        from . import live_topics
+        return live_topics.stats()
+    except Exception:                                                    # noqa: BLE001
+        return []
+
+
+def _monitor():
+    """The monitor process of a split orchestrator (app/liveness.py), None in a single process."""
+    try:
+        from . import liveness
+        return liveness.monitor_status()
+    except Exception:                                                    # noqa: BLE001
+        return None
+
+
 def snapshot(now=None):
     now = time.time() if now is None else now
     rows = [(rid, dict(e)) for rid, e in list(_entries.items())]
@@ -501,4 +517,6 @@ def snapshot(now=None):
             "alarmed": bool(p.watch and p.watch.alarmed)})
     return {"now": now, "since": _started_at, "pools": pools, "connections": out,
             "hub": {k: hub.get(k) for k in _HUB_PUBLIC} if hub else None,
+            "live_topics": _live_topics(),
+            "monitor": _monitor(),
             "limits": {"alert_ratio": ALERT_RATIO, "alert_hold_s": ALERT_HOLD_S, "sample_s": SAMPLE_S}}

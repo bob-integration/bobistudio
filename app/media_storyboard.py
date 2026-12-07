@@ -135,8 +135,8 @@ def delete(aid):
 # ─── Fabrication (ferme de transcodage) ─────────────────────────────────────────────────────
 def _present_proxy(aid):
     """Proxy VIDÉO présent de `aid` : (node_id, path) — celui dont on tire une planche."""
-    r = mr.db().execute("""SELECT node_id, path FROM media_files WHERE asset_id=? AND kind='proxy' AND state='present'
-                           AND share_id=0 AND path LIKE '%.mp4' ORDER BY node_id LIMIT 1""", (aid,)).fetchone()
+    r = mr.first_on_live_node(mr.db().execute("""SELECT node_id, path FROM media_files WHERE asset_id=? AND kind='proxy' AND state='present'
+                           AND share_id=0 AND path LIKE '%.mp4' ORDER BY node_id""", (aid,)).fetchall())
     return (r["node_id"], r["path"]) if r else (None, None)
 
 

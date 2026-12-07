@@ -15,7 +15,12 @@
 //  5. incoherent reservation → warning + Recréer (confirmed POST);
 //  6. links: node cores window, project Resources (/projects#resources-<id>);
 //  7. read-only without the deploy right; plugin settingsActions rendered and run;
-//  8. ★ a deployed card's menu opens the panel (Configurer stays for a first deployment).
+//  8. ★ a deployed card's menu opens the panel (Configurer stays for a first deployment);
+// 12. ★ compositor fabric (2026-12-06): no « null » text under the title; a cut wall lists its
+//     shards (level, cores, link to their panel) and the wall's total of dedicated cores; a shard
+//     names its wall and does not claim its level is set on itself (the fabric resyncs it).
+// 11. ★ external control (2026-12-06): the instance address, an emplacement created with the
+//     container's uuid, take-over of a HELD emplacement asked first, read-only without the right.
 //
 //   node tests/verif_panneau_conteneur.js      (PANNEAU_MUTATION=<name>, each must give rc=1)
 //   niveau_garde       a refused level leaves the control on the refused choice
@@ -27,6 +32,13 @@
 //   retrait_absent     a set cap offers no way to remove it
 //   retrait_sans_question  removing the cap does not ask first
 //   menu_configurer    a deployed card's menu keeps « Configurer » instead of the panel
+//   prise_sans_question   taking over an emplacement held by another container does not ask
+//   creer_sans_uuid    the emplacement is created without this container's uuid
+//   bandeau_null       the absent read-only banner is passed to replaceChildren (« null » shown)
+//   tissu_absent       a cut wall's panel does not show its shards
+//   eclat_source       a shard still says its level is « set on this container »
+//   iso_tous           the isolation warning is shown for every shard
+//   sans_injoignable   an unreachable node is not said
 'use strict';
 const fs = require('fs'), path = require('path'), vm = require('vm');
 const RAC = path.join(__dirname, '..');
@@ -43,6 +55,14 @@ const MUTATIONS = {
     retrait_sans_question: ['js', "() => setRecreating({ cores: 0 })", "() => patchResources({ cores: 0 })"],
     moteur_niveau: ['js', '        if (rv.engine) {\n', '        if (false) {\n'],
     menu_configurer: ['scripts', '    if (dc) items.push(item(', '    if (false) items.push(item('],
+    prise_sans_question: ['js', 'if (x.online && !window.confirm(', 'if (false && !window.confirm('],
+    creer_sans_uuid: ['js', 'instance_uuid: uuid, expect_type', 'expect_type'],
+    bandeau_null: ['js', "...(perms.deploy ? [] : [line(T('containers.panel.read_only'), 'read-only', 'meta cpanel-ro')]),",
+                   "perms.deploy ? null : line(T('containers.panel.read_only'), 'read-only', 'meta cpanel-ro'),"],
+    tissu_absent: ['js', '            if (rv.fabric) kids.push(fabricBox(rv.fabric));\n', ''],
+    eclat_source: ['js', '(rv.level_source && !isShard)', 'rv.level_source'],
+    iso_tous: ['js', "x.isolation_refused ? line(T('containers.panel.fab_isolation_refused')", "true ? line(T('containers.panel.fab_isolation_refused')"],
+    sans_injoignable: ['js', "if (rv.status === 'unreachable') kids.push(", "if (false) kids.push("],
 };
 if (MUT) {
     if (!MUTATIONS[MUT]) { console.log('mutation inconnue : ' + MUT); process.exit(2); }
@@ -75,7 +95,9 @@ class N {
     }
     getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
     appendChild(c) { if (c.parentNode) c.remove(); c.parentNode = this; this.children.push(c); return c; }
-    replaceChildren(...k) { this.children.forEach((c) => { c.parentNode = null; }); this.children = []; this._text = ''; k.forEach((c) => c != null && this.appendChild(c)); }
+    // Native semantics: a non-node argument (null included) becomes a TEXT node — « null » on screen.
+    replaceChildren(...k) { this.children.forEach((c) => { c.parentNode = null; }); this.children = []; this._text = '';
+        k.forEach((c) => { if (c instanceof N) this.appendChild(c); else { const t = new N('#text'); t._text = String(c); this.appendChild(t); } }); }
     remove() { const p = this.parentNode; if (p) { p.children = p.children.filter((x) => x !== this); this.parentNode = null; } }
     get firstChild() { return this.children[0] || null; }
     get textContent() { return this._text + this.children.map((c) => c.textContent).join(''); }
@@ -110,13 +132,17 @@ function sandbox() {
         BobiCores: { ouvrir: (id, nom) => env.cores.push([id, nom]) },
         BobiLogs: { open() {} },
         confirm: (m) => { env.questions.push(m); return env.reponse; },
+        copierTexte: (t) => { (env.copies = env.copies || []).push(t); return Promise.resolve(true); },
     };
     async function fetchStub(url, init) {
         const m = (init && init.method) || 'GET';
         const body = init && init.body ? JSON.parse(init.body) : undefined;
         env.envois.push({ url, m, body });
         const rep = (status, j) => ({ ok: status < 300, status, json: async () => j });
+        if (url === '/api/roles' && m === 'GET') return rep(200, { roles: JSON.parse(JSON.stringify(env.roles || [])), candidats: [] });
+        if (url === '/api/roles' && m === 'POST') return rep(200, Object.assign({ num: 12 }, body));
         if (url === '/api/containers/42/config') return rep(200, { vmid: 42, hostname: 'mix-1', status: 'running', project_id: null,
+            instance_uuid: env.uuid,
             deploy_config: JSON.stringify({ type: env.rv && env.rv.engine ? '2110_io' : 'mixer', params: {} }) });
         if (url === '/api/containers/42/resources_view') return rep(200, JSON.parse(JSON.stringify(env.rv)));
         if (url === '/api/containers/42/resources' && m === 'PATCH') { const r = env.patchReplies.shift() || [200, { status: 'ok' }]; return rep(r[0], r[1]); }
@@ -124,7 +150,8 @@ function sandbox() {
         if (url === '/api/containers/42/config_snapshots') return rep(200, { snapshots: [] });
         return rep(200, {});
     }
-    const ctx = { window: win, document: doc, fetch: fetchStub, console, CSS: { escape: (s) => s }, setTimeout, Promise };
+    const ctx = { window: win, document: doc, fetch: fetchStub, console, CSS: { escape: (s) => s }, setTimeout, Promise,
+                  location: { origin: 'https://ctl' } };
     vm.createContext(ctx);
     vm.runInContext(JS, ctx);
     env.P = win.BobiContainerPanel; env.win = win; env.body = body;
@@ -287,6 +314,101 @@ const base = (o) => Object.assign({ vmid: 42, hostname: 'mix-1', type: 'mixer', 
     ok(/modifier\(42/.test(sb._renderCardInner(carte(false), true, true, true)), '8b. premier déploiement : « Configurer » (palette)');
     ok(/BobiContainerPanel\.open\(42/.test(sb._renderCardInner(carte(true), false, false, false)), '8c. sans droit : le panneau s\'ouvre en lecture seule');
     ok(/restart\(42/.test(m1) && /detruire\(42/.test(m1), '8d. les raccourcis restent dans le menu');
+
+    console.log('\n11. ★ Pilotage externe');
+    const shared = () => base({ level: 'shared', dedicated: false, cores: null, cap: null });
+    E = sandbox(); E.uuid = 'u-42'; E.rv = shared();
+    E.roles = [{ num: 9, key: 'mv', label: 'Multiview', instance_uuid: 'u-mv', online: true, hostname: 'mv-1' },
+               { num: 3, key: 'old', label: 'Ancien mélangeur', instance_uuid: 'u-old', online: false }];
+    await E.P.open(42, {}); await settle();
+    let RC = E.root();
+    ok(find(RC, 'ctl-instance') && find(RC, 'ctl-instance').textContent === 'https://ctl/api/instances/u-42/plugin/',
+       '11a. ★ adresse par instance, complète', find(RC, 'ctl-instance') && find(RC, 'ctl-instance').textContent);
+    find(RC, 'ctl-instance-copy').onclick(); await settle();
+    ok(JSON.stringify(E.copies) === JSON.stringify(['https://ctl/api/instances/u-42/plugin/']), '11b. Copier copie cette adresse', E.copies);
+    ok(find(RC, 'ctl-new-label') && find(RC, 'ctl-new-label').value === 'mix-1' && !find(RC, 'ctl-role'),
+       '11c. sans emplacement : création proposée, libellé = le nom du conteneur');
+    find(RC, 'ctl-new-num').value = '12';
+    find(RC, 'ctl-create').onclick(); await settle();
+    const cr = E.envois.find((e) => e.url === '/api/roles' && e.m === 'POST');
+    ok(cr && JSON.stringify(cr.body) === JSON.stringify({ label: 'mix-1', num: '12', instance_uuid: 'u-42', expect_type: 'mixer' }),
+       '11d. ★ création : numéro choisi, uuid de ce conteneur, type attendu', cr && cr.body);
+    const opts = find(RC, 'ctl-take-select') ? find(RC, 'ctl-take-select').children.map((o) => o.value) : [];
+    ok(JSON.stringify(opts) === JSON.stringify(['', '3', '9']), '11e. reprise : hors ligne d\'abord', opts);
+    E.questions.length = 0; E.reponse = false;
+    find(RC, 'ctl-take-select').value = '9';
+    find(RC, 'ctl-take').onclick(); await settle();
+    ok(E.questions.length === 1 && /mv-1/.test(E.questions[0]) && !E.envois.some((e) => e.url === '/api/roles/9'),
+       '11f. ★ emplacement tenu par un autre : demandé, refusé → rien envoyé', E.questions);
+    E.reponse = true;
+    find(RC, 'ctl-take').onclick(); await settle();
+    const tk = E.envois.find((e) => e.url === '/api/roles/9' && e.m === 'POST');
+    ok(tk && JSON.stringify(tk.body) === JSON.stringify({ instance_uuid: 'u-42' }), '11g. accepté → lié à ce conteneur', tk && tk.body);
+    E = sandbox(); E.uuid = 'u-42'; E.rv = shared();
+    E.roles = [{ num: 5, key: 'mx', label: 'Mélangeur régie 1', instance_uuid: 'u-42', online: true }];
+    await E.P.open(42, {}); await settle();
+    RC = E.root();
+    ok(find(RC, 'ctl-role') && find(RC, 'ctl-role').textContent === 'https://ctl/api/roles/5/plugin/' && !find(RC, 'ctl-create'),
+       '11h. ★ avec emplacement : son adresse, pas de création', find(RC, 'ctl-role') && find(RC, 'ctl-role').textContent);
+    E = sandbox(); E.uuid = 'u-42'; E.rv = shared(); E.roles = [];
+    E.win.hasPerm = () => false;
+    await E.P.open(42, {}); await settle();
+    RC = E.root();
+    ok(find(RC, 'ctl-instance') && !find(RC, 'ctl-create') && find(RC, 'ctl-no-role').textContent === FR['containers.panel.ctl_no_role_ro'],
+       '11i. sans droit : l\'adresse se lit, rien ne se crée');
+
+    console.log('\n12. ★ Tissu compositeur');
+    E = sandbox();
+    E.rv = base({ level: 'dedicated', dedicated: true, cores: 2, cap: null, reserved: '24-25',
+        fabric: { role: 'assembler', own_cores: 2, shard_cores: 6, total_cores: 8, pooling: 'proposed', saturation: 'manual',
+            assembler: { vmid: 42, delay: 1.0 }, shards: [
+            { vmid: 1531, hostname: 'bobi-fab-a', status: 'running', level: 'dedicated', cores: 3, assigned: '26-28',
+              isolation_refused: true, delay: 0.0, deadline: { missed: 0, window_s: 60, late_p999_ms: -18.6 },
+              tile: { x: 0, y: 0, w: 1920, h: 540 } },
+            { vmid: 1532, hostname: 'bobi-fab-b', status: 'running', level: 'shared', cores: 0, assigned: '',
+              isolation_refused: false, delay: null, deadline: null }] } });
+    await E.P.open(42, { hostname: 'mix-1' }); await settle();
+    let RF = E.root();
+    const texts = []; (function walk(n) { if (n.tagName === '#TEXT') texts.push(n._text); n.children.forEach(walk); })(RF);
+    ok(!texts.includes('null') && !/null/.test(RF.textContent), '12a. ★ aucun « null » affiché (bandeau lecture seule absent)', texts);
+    ok(find(RF, 'fabric-assembler') && find(RF, 'fabric-assembler').textContent === fmt('containers.panel.fab_assembler', { n: 2 }),
+       '12b. ★ mur découpé : dit que les vignettes sont dans 2 éclats');
+    const s1 = find(RF, 'fabric-shard-1531'), s2 = find(RF, 'fabric-shard-1532');
+    ok(s1 && s1.textContent === fmt('containers.panel.fab_shard_dedicated', { name: 'bobi-fab-a #1531', level: 'Dédié', cores: '26-28' })
+       && s2 && s2.textContent === fmt('containers.panel.fab_shard_shared', { name: 'bobi-fab-b #1532', level: 'Partagé' }),
+       '12c. chaque éclat : niveau et cœurs', [s1 && s1.textContent, s2 && s2.textContent]);
+    ok(find(RF, 'fabric-total') && find(RF, 'fabric-total').textContent === fmt('containers.panel.fab_total', { total: 8, own: 2, shards: 6 }),
+       '12d. ★ total des cœurs dédiés du mur', find(RF, 'fabric-total') && find(RF, 'fabric-total').textContent);
+    const tx = (cp) => (find(RF, cp) || {}).textContent;
+    ok(tx('fabric-iso-1531') === FR['containers.panel.fab_isolation_refused'] && !find(RF, 'fabric-iso-1532'),
+       '12i. ★ isolation refusée dite pour l\'éclat concerné seulement');
+    ok(tx('fabric-delay-1531') === fmt('containers.panel.fab_delay', { n: '0' })
+       && tx('fabric-delay-1532') === FR['containers.panel.fab_delay_none'], '12j. retard ajouté par éclat, « non publié » sinon',
+       [tx('fabric-delay-1531'), tx('fabric-delay-1532')]);
+    ok(tx('fabric-deadline-1531') === fmt('containers.panel.fab_deadline', { n: 0, s: 60, margin: '18,6' })
+       && tx('fabric-deadline-1532') === FR['containers.panel.fab_no_witness'], '12k. échéances par éclat',
+       [tx('fabric-deadline-1531'), tx('fabric-deadline-1532')]);
+    ok(tx('fabric-settings') === fmt('containers.panel.fab_settings', { sat: FR['section.walls.saturation_manual'],
+       pool: FR['section.walls.pooling_proposed'] }) && find(RF, 'fabric-walls-link').attrs.href === '/composition#walls',
+       '12l. ★ les deux réglages du mur, et le lien vers Murs', tx('fabric-settings'));
+    const avant = E.envois.length;
+    s1.onclick({ preventDefault() {} }); await settle();
+    ok(E.envois.slice(avant).some((e) => e.url === '/api/containers/1531/config'), '12e. un éclat ouvre son propre panneau');
+    E = sandbox();
+    E.rv = base({ level: 'dedicated', dedicated: true, cores: 3, cap: null, reserved: '26-28', status: 'unreachable',
+                  status_cause: 'nœud injoignable depuis 18:55:52',
+                  fabric: { role: 'shard', walls: [{ vmid: 1513, hostname: 'multiview' }] } });
+    await E.P.open(42, {}); await settle();
+    RF = E.root();
+    ok(find(RF, 'fabric-shard') && find(RF, 'fabric-shard').textContent === fmt('containers.panel.fab_shard', { walls: 'multiview #1513' })
+       && find(RF, 'fabric-wall'), '12f. ★ éclat : nomme son mur, lien vers ses réglages');
+    ok(!find(RF, 'level-source'), '12g. ★ éclat : pas de « réglé sur ce conteneur » (le tissu le resynchronise)');
+    ok(find(RF, 'unreachable') && /dl360-1/.test(find(RF, 'unreachable').textContent) && /18:55:52/.test(find(RF, 'unreachable').textContent),
+       '12m. ★ nœud injoignable : dit en tête, avec sa cause', find(RF, 'unreachable') && find(RF, 'unreachable').textContent);
+    E = sandbox();
+    E.rv = base({ level: 'shared', dedicated: false, cores: null, cap: null });
+    await E.P.open(42, {}); await settle();
+    ok(!find(E.root(), 'fabric') && find(E.root(), 'level-source'), '12h. conteneur ordinaire : pas de bloc tissu, source du niveau dite');
 
     const cles = Object.keys(FR).filter((k) => k.startsWith('containers.panel.'));
     ok(cles.length > 30 && cles.every((k) => EN[k]), '9. libellés containers.panel.* en FR et EN', cles.filter((k) => !EN[k]));

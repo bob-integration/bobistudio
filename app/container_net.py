@@ -36,6 +36,7 @@ import ipaddress
 import logging
 import shlex
 
+from . import remote_cmd as _rc
 from .database import node_net_mode, node_net_interne, NET_MODE_SITE, NET_MODE_INTERNE
 
 log = logging.getLogger(__name__)
@@ -279,6 +280,12 @@ def script_shim(parent, shim_ip, subnet, start, end):
     """
     # Subnet validé (il doit être lisible) mais son PRÉFIXE n'est pas utilisé — cf. ci-dessous.
     ipaddress.ip_network(str(subnet).strip(), strict=False)
+    # Both values are written into a script the node runs at every boot: an interface name and
+    # an address, or nothing is produced.
+    if _rc.safe_iface(parent) is None:
+        raise ValueError("nom d'interface parent invalide\u00a0: %.40r" % (parent,))
+    if _rc.safe_ipv4(shim_ip) is None:
+        raise ValueError("adresse du shim invalide\u00a0: %.40r" % (shim_ip,))
     routes = cidrs_de_plage(start, end)
     lignes = [
         "#!/bin/sh",
@@ -347,7 +354,10 @@ def appliquer_shim(node, parent, shim_ip, subnet, start, end):
         return False, "parent, IP du shim et subnet requis"
     if not cidrs_de_plage(start, end):
         return False, "plage des conteneurs illisible (%s → %s) : aucune route à poser" % (start, end)
-    _script, cmd = script_shim(parent, shim_ip, subnet, start, end)
+    try:
+        _script, cmd = script_shim(parent, shim_ip, subnet, start, end)
+    except ValueError as e:
+        return False, "shim non posé\u00a0: %s" % e
     # ★ `host_exec` REND TROIS VALEURS : (rc, stdout, stderr) — même contrat que host_ops.ssh_run.
     # Dépaqueter en deux levait un ValueError au premier appel RÉEL (plantage en 500 sur la Z8 le
     # 2026-10-27), et aucun de mes bancs ne l'a vu parce qu'ils doublaient tous `node_driver` :
@@ -959,6 +969,8 @@ def script_sortie(iface):
        n'aurait pas été retirée (orchestrateur arrêté au mauvais moment) continuerait de sortir
        par Internet. On réconcilie sur la liste, on ne se contente pas d'ajouter.
     """
+    if _rc.safe_iface(iface) is None:      # written into a script the node runs on a timer
+        raise ValueError("nom d'interface invalide\u00a0: %.40r" % (iface,))
     script = """#!/bin/sh
 # Sortie Internet Bobi.Studio — posé par l'orchestrateur, ne pas éditer à la main.
 # Routage PAR SOURCE : les conteneurs listés dans %(liste)s sortent par %(iface)s.
@@ -1063,7 +1075,11 @@ def appliquer_sortie(node, ips=None):
         return False, raison
     iface = iface_internet(node.get("id"))
     ips = ips_sortie_internet(node.get("id")) if ips is None else ips
-    _script, cmd = script_sortie(iface)
+    try:
+        _script, cmd = script_sortie(iface)
+    except ValueError as e:
+        return False, "Sortie Internet non posée\u00a0: %s" % e
+    ips = [x for x in ips if _rc.safe_ipv4(x)]
     liste = "\n".join(ips) + ("\n" if ips else "")
     cmd = ("mkdir -p %s; cat > %s <<'BOBIIPS'\n%sBOBIIPS\n"
            % (SORTIE_LISTE.rsplit("/", 1)[0], SORTIE_LISTE, liste)) + cmd + "; sh " + SORTIE_SCRIPT

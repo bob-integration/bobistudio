@@ -13,7 +13,7 @@ Aucune valeur propre à un site (IP, hostnames, tokens) n'apparaît ici : elle v
 
 ## Vue d'ensemble : trois rôles de machine
 
-1. **Contrôleur** — Flask + SQLite, ne fait QUE piloter (déploiement, monitoring, API). N'exécute
+1. **Contrôleur** — Flask (servi par Waitress et cheroot) + SQLite, ne fait QUE piloter (déploiement, monitoring, API). N'exécute
    jamais de conteneur de production.
 2. **Nœuds** — machines enrôlées qui exécutent les conteneurs Docker (moteur 2110, traitements,
    médias, GPU). Un nœud porte une ou plusieurs **capacités** (`io2110`, `compute`, `media`,
@@ -27,7 +27,8 @@ Aucune valeur propre à un site (IP, hostnames, tokens) n'apparaît ici : elle v
 
 ## 1. Contrôleur
 
-- **Rôle strictement de pilotage** : Flask (`main.py`), SQLite (`db_bobistudio.db`), thread de
+- **Rôle strictement de pilotage** : Flask (`main.py`) servi par Waitress en HTTP (:5000) et cheroot
+  en HTTPS, 16 fils chacun, SQLite (`db_bobistudio.db`), thread de
   surveillance qui poll les nœuds toutes les 5 s (`CHECK_INTERVAL`). Aucune charge vidéo ne
   transite par le contrôleur — les flux ST 2110 restent sur le bus MXL et le réseau média, entre
   nœuds. Un contrôleur qui exécuterait aussi des conteneurs de production romprait l'isolation de

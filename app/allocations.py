@@ -201,7 +201,7 @@ def centralized_ipam(node_id=None):
     return len(db_get_nodes() or []) > 1
 
 
-def allocate_container_ip(vmid, node_id=None, held_on_node=None):
+def allocate_container_ip(vmid, node_id=None, held_on_node=None, held_elsewhere=None):
     """IP du plan conteneurs pour ce conteneur, dans la plage EFFECTIVE de son nœud (plage
     personnalisée de la carte containers/mgmt_containers si posée, sinon plage cluster
     `ip_start..ip_end`). `node_id` : passé par l'appelant (docker_compute) ; à défaut, relu du
@@ -218,7 +218,11 @@ def allocate_container_ip(vmid, node_id=None, held_on_node=None):
     `held_on_node` ({ip: docker name}, from the node itself): IPs Docker already gives out on the
     node's network. The database cannot see a container it forgot (failed destroy, hand-made
     container); Docker refuses its IP with « Address already in use ». Those IPs are skipped, and
-    each one held by a container unknown here raises an alert naming it (2026-11-21)."""
+    each one held by a container unknown here raises an alert naming it (2026-11-21).
+
+    `held_elsewhere` ({ip: "name (node)"}): the same view from every OTHER node. Counted only on a
+    site range, whose occupation is cluster-wide; a private subnet ignores it. Without it, an
+    orphan on node A kept its IP on the LAN while node B was given the same one (2026-12-06)."""
     from .database import (db_get_container, db_add_alert, db_reserve_ip,
                            db_used_ip_reservations, db_release_ip_reservations_for_vmid)
     c = db_get_container(vmid) or {}
@@ -244,6 +248,14 @@ def allocate_container_ip(vmid, node_id=None, held_on_node=None):
                 db_add_alert("alert.net.ip_tenue_hors_base", "warning", vmid=vmid, node_id=node_id,
                              kind="net", params={"ip": ip, "c": nm or "?", "vmid": vmid})
         blocked |= set(held)
+    elsewhere = {} if _prive else (held_elsewhere or {})
+    if elsewhere:
+        known = _used_ips(exclude_vmid=None, node_id=None) | db_used_ip_reservations()
+        for ip, nm in sorted(elsewhere.items()):
+            if ip in rng and ip not in known:
+                db_add_alert("alert.net.ip_tenue_hors_base", "warning", vmid=vmid, node_id=node_id,
+                             kind="net", params={"ip": ip, "c": nm or "?", "vmid": vmid})
+        blocked |= set(elsewhere)
     cur = c.get("docker_ip")
     if cur and cur in rng and cur not in blocked:
         # STICKY : docker_ip existant fait déjà autorité (présent dans _used_ips) → inutile de réserver.

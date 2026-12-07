@@ -190,6 +190,10 @@ def _path_out_of_range(doc, path):
                 return True
             val = val[int(part)]
         elif isinstance(val, dict):
+            # A numbered collection keyed by strings (`me.1.keyer.3`): a missing number is a
+            # layer that does not exist, like a list index past the end.
+            if part.isdigit() and part not in val and all(str(x).isdigit() for x in val):
+                return True
             val = val.get(part)
         else:
             return False
@@ -340,13 +344,15 @@ def _tick(last):
 
 
 def _loop():
+    from . import liveness
     last = {}
     while not _stop.is_set():
         busy = False
         try:
             busy = _tick(last)
+            liveness.beat("wall-states")
         except Exception as e:
-            log.warning("wall states: tick failed (%s)", e)
+            liveness.fail("wall-states", log, e)
         _stop.wait(PERIOD_S if busy else IDLE_PERIOD_S)
 
 
@@ -356,9 +362,13 @@ def start():
     if _thr and _thr.is_alive():
         return
     _stop.clear()
+    from . import liveness
+    liveness.arm("wall-states")
     _thr = threading.Thread(target=_loop, name="wall-states", daemon=True)
     _thr.start()
 
 
 def stop():
+    from . import liveness
+    liveness.disarm("wall-states")
     _stop.set()

@@ -1,5 +1,5 @@
 {
-  "_comment": "Config bobi-node-agent — copier en /etc/bobi-node-agent/config.json. Le token est partagé avec le contrôleur (saisi dans Réglages → Déploiement → Nœuds).",
+  "_comment": "Config bobi-node-agent — copier en /etc/bobi-node-agent/config.json. Le token est partagé avec le contrôleur (saisi dans Réglages → Déploiement → Ajouter un nœud).",
   "token": "CHANGEME-token-urlsafe-24o",
   "port": 9100,
   "capabilities": ["io2110", "compute", "media", "webrtc"],

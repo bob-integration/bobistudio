@@ -14,7 +14,9 @@
  *   2. Resources — `GET /api/containers/<vmid>/resources_view` (app/container_settings.py): level,
  *      dedicated cores (hot) or CPU cap (recreates), memory (recreates), coherence, links;
  *   3. Network and project — egress, project of a media-volume container;
- *   4. Actions — the card's shortcuts, Destroy apart.
+ *   4. External control (2026-12-06) — the addresses a régie tool uses: the INSTANCE one (nothing to
+ *      create) and the EMPLACEMENT one (survives a replacement), with create / take over;
+ *   5. Actions — the card's shortcuts, Destroy apart.
  * Without `containers.deploy` the panel is a read-only view.
  *
  * Buttons and the level selector come from the shared catalogue (`ctl-*`, BobiControls). Labels go
@@ -213,6 +215,7 @@
             config: block('config', T('containers.panel.block_config')),
             resources: block('resources', T('containers.panel.block_resources')),
             network: block('network', T('containers.panel.block_network')),
+            control: block('control', T('containers.panel.block_control')),
             actions: block('actions', T('containers.panel.block_actions')),
         };
         st = { vmid, opts, perms, my, c: null, rv: null, blocks,
@@ -225,8 +228,10 @@
             h('header', { class: 'cpanel-head' }, [
                 h('h2', { class: 'cpanel-title', id: 'cpanel-title' }, [T('containers.panel.title'), ' ', host]),
                 closeBtn]),
-            perms.deploy ? null : line(T('containers.panel.read_only'), 'read-only', 'meta cpanel-ro'),
-            h('div', { class: 'cpanel-body' }, [blocks.config.el, blocks.resources.el, blocks.network.el, blocks.actions.el]));
+            // Native replaceChildren turns null into the text « null »: drop the absent banner.
+            ...(perms.deploy ? [] : [line(T('containers.panel.read_only'), 'read-only', 'meta cpanel-ro')]),
+            h('div', { class: 'cpanel-body' }, [blocks.config.el, blocks.resources.el, blocks.network.el,
+                                                blocks.control.el, blocks.actions.el]));
         r.hidden = false;
         try { closeBtn.focus(); } catch (e) { /* not focusable yet */ }
         Object.values(blocks).forEach((b) => b.body.replaceChildren(line('…', 'loading')));
@@ -235,7 +240,7 @@
         if (my !== seq) return;
         if (!rc.ok) {
             blocks.config.body.replaceChildren(line(T('section.settings_load_error'), 'load-error', 'cpanel-status err'));
-            ['resources', 'network', 'actions'].forEach((k) => blocks[k].body.replaceChildren());
+            ['resources', 'network', 'control', 'actions'].forEach((k) => blocks[k].body.replaceChildren());
             return;
         }
         st.c = rc.j;
@@ -247,7 +252,7 @@
             st.egressBox = h('div', { class: 'cpanel-sub', 'data-cp': 'egress-box' }),
             st.projectBox = h('div', { class: 'cpanel-sub', 'data-cp': 'project-box' }),
             st.netNone = line('—', 'net-none'));
-        await Promise.all([loadResources(), loadEgress()]);
+        await Promise.all([loadResources(), loadEgress(), renderControl()]);
     }
 
     // ─── 1. Configuration ───────────────────────────────────────────────────────────────────
@@ -404,6 +409,10 @@
         const status = h('div', { class: 'cpanel-status', role: 'status', 'data-cp': 'res-status' });
         s.resStatus = status;
         const kids = [];
+        const isShard = !!(rv.fabric && rv.fabric.role === 'shard');
+        if (rv.status === 'unreachable') kids.push(h('div', { class: 'cpanel-warn', role: 'alert', 'data-cp': 'unreachable' }, [
+            h('span', { text: fmt('containers.panel.res_unreachable', { node: (rv.node && rv.node.name) || '—' })
+                + (rv.status_cause ? ' — ' + rv.status_cause : '') })]));
         if (rv.engine) {
             kids.push(line(T('containers.panel.res_engine'), 'res-engine'));
         } else {
@@ -413,7 +422,7 @@
                 // Level: what passes first under saturation, and for Dedicated the place itself.
                 const lv = h('div', { class: 'cpanel-level', 'data-cp': 'level' });
                 kids.push(h('div', { class: 'palette-field' }, [h('label', { text: T('projects.res_level') }), lv,
-                    rv.level_source ? h('small', { class: 'meta', 'data-cp': 'level-source',
+                    (rv.level_source && !isShard) ? h('small', { class: 'meta', 'data-cp': 'level-source',
                         text: T('settings.cores.weight.src_' + rv.level_source, '') }) : null]));
                 let ctl = null;
                 if (window.BobiControls) {
@@ -425,6 +434,7 @@
                 if (rv.dedicated) kids.push(...dedicatedCores(rv, P));
                 else kids.push(...cpuCap(rv, P));
             }
+            if (rv.fabric) kids.push(fabricBox(rv.fabric));
             kids.push(...memory(rv, P));
             if (rv.coherent === false) {
                 kids.push(h('div', { class: 'cpanel-warn', role: 'alert', 'data-cp': 'incoherent' }, [
@@ -447,6 +457,58 @@
             text: fmt('containers.panel.res_project_link', { name: p.name || ('#' + p.id) }) })));
         kids.push(links, status);
         B.replaceChildren(...kids);
+    }
+
+    function fabricBox(f) {
+        // A wall cut by the compositor fabric (2026-12-06): its tiles are composed by shard
+        // containers, this one only assembles — the cores above are not what the wall holds, and
+        // a shard's level follows its walls (app/container_settings.py:fabric_view).
+        const goTo = (v, name, cp) => h('a', { href: '#', class: 'cpanel-link', 'data-cp': cp, text: name,
+            onclick: (e) => { if (e && e.preventDefault) e.preventDefault(); open(v); } });
+        const num = (v) => (typeof v === 'number' ? String(Math.round(v * 10) / 10).replace('.', ',') : '—');
+        if (f.role === 'shard') {
+            const walls = (f.walls || []).map((w) => (w.hostname || '') + ' #' + w.vmid).join(', ');
+            return h('div', { class: 'cpanel-sub', 'data-cp': 'fabric' }, [
+                line(fmt('containers.panel.fab_shard', { walls }), 'fabric-shard'),
+                ...(f.walls || []).map((w) => goTo(w.vmid, fmt('containers.panel.fab_open_wall',
+                    { name: (w.hostname || '') + ' #' + w.vmid }), 'fabric-wall'))]);
+        }
+        const shards = f.shards || [];
+        const facts = (x) => {
+            if (x.status === 'unreachable') return [line(T('containers.panel.fab_unmeasured'), 'fabric-unmeasured-' + x.vmid)];
+            const d = x.deadline;
+            const out = [line(x.delay == null ? T('containers.panel.fab_delay_none')
+                : fmt('containers.panel.fab_delay', { n: num(x.delay) }), 'fabric-delay-' + x.vmid,
+                x.delay == null ? 'meta cpanel-warn-text' : 'meta')];
+            out.push(line(d ? fmt('containers.panel.fab_deadline', { n: d.missed, s: d.window_s,
+                margin: num(typeof d.late_p999_ms === 'number' ? -d.late_p999_ms : null) })
+                : T('containers.panel.fab_no_witness'), 'fabric-deadline-' + x.vmid,
+                (!d || d.missed) ? 'meta cpanel-warn-text' : 'meta'));
+            return out;
+        };
+        const card = (x) => h('div', { class: 'cpanel-card', 'data-cp': 'fabric-card-' + x.vmid }, [
+            goTo(x.vmid, fmt(x.cores ? 'containers.panel.fab_shard_dedicated' : 'containers.panel.fab_shard_shared',
+                { name: (x.hostname || '') + ' #' + x.vmid, level: T('settings.cores.weight.' + x.level, x.level || ''),
+                  cores: x.assigned || '—', n: x.cores }), 'fabric-shard-' + x.vmid),
+            x.tile ? line(fmt('containers.panel.fab_zone', { w: x.tile.w, h: x.tile.h }), 'fabric-zone-' + x.vmid) : null,
+            x.isolation_refused ? line(T('containers.panel.fab_isolation_refused'), 'fabric-iso-' + x.vmid, 'meta cpanel-warn-text') : null,
+            ...facts(x)]);
+        const ds = shards.map((x) => x.delay).filter((v) => typeof v === 'number');
+        const asm = f.assembler || {};
+        return h('div', { class: 'cpanel-sub', 'data-cp': 'fabric' }, [
+            h('h4', { class: 'cpanel-block-title', text: T('containers.panel.fab_title') }),
+            line(fmt('containers.panel.fab_assembler', { n: shards.length }), 'fabric-assembler'),
+            line(T('containers.panel.fab_rows'), 'fabric-rows'),
+            ...shards.map(card),
+            line(fmt('containers.panel.fab_total', { total: f.total_cores, own: f.own_cores, shards: f.shard_cores }),
+                'fabric-total'),
+            line(fmt('containers.panel.fab_delays', { s: ds.length ? num(Math.max(...ds)) : '—', a: num(asm.delay) }),
+                'fabric-delays'),
+            line(fmt('containers.panel.fab_settings', {
+                sat: T('section.walls.saturation_' + (f.saturation || 'auto')),
+                pool: T('section.walls.pooling_' + (f.pooling || 'own')) }), 'fabric-settings'),
+            h('a', { href: '/composition#walls', class: 'cpanel-link', 'data-cp': 'fabric-walls-link',
+                     text: T('containers.panel.fab_walls_link') })]);
     }
 
     function realtimeLine(rt) {
@@ -734,6 +796,83 @@
                  'aria-label': T('containers.card.destroy') + ' ' + s.name })]));
         }
         B.body.replaceChildren(...out);
+    }
+
+    // ─── 4. External control ────────────────────────────────────────────────────────────────
+    // Two addresses, because they mean two things (Aide → « Piloter depuis un outil externe »):
+    // the instance one follows THIS container (recreate, project restart), the emplacement one
+    // follows the FUNCTION (re-bound to the container that replaces it). No uuid is ever moved
+    // from a container to another: that is the emplacement's job.
+    function addressRow(path, cp) {
+        const full = location.origin + path;
+        return h('div', { class: 'cpanel-row' }, [
+            h('code', { class: 'cpanel-address', 'data-cp': cp, text: full }),
+            push(T('containers.panel.ctl_copy'), () => {
+                Promise.resolve(window.copierTexte ? window.copierTexte(full) : null)
+                    .then(() => toast(T('containers.panel.ctl_copied')));
+            }, { 'data-cp': cp + '-copy' })]);
+    }
+
+    async function renderControl() {
+        const s = st, B = s.blocks.control.body, my = s.my;
+        const uuid = s.c && s.c.instance_uuid;
+        if (!uuid) { s.blocks.control.el.hidden = true; return; }
+        const r = await call('/api/roles');
+        if (my !== seq) return;
+        const roles = (r.ok && r.j.roles) || [];
+        const mine = roles.find((x) => x.instance_uuid === uuid);
+        const canEdit = perm('settings.edit', false);
+        const kids = [
+            line(T('containers.panel.ctl_intro'), 'ctl-intro'),
+            h('h4', { class: 'cpanel-sub-title', text: T('containers.panel.ctl_instance') }),
+            addressRow('/api/instances/' + uuid + '/plugin/', 'ctl-instance'),
+            line(T('containers.panel.ctl_instance_hint'), 'ctl-instance-hint', 'meta cpanel-hint'),
+            h('h4', { class: 'cpanel-sub-title', text: T('containers.panel.ctl_role') }),
+        ];
+        if (mine) {
+            kids.push(line(fmt('containers.panel.ctl_role_is', { num: mine.num, label: mine.label || mine.key }),
+                           'ctl-role-is', 'cpanel-line'));
+            kids.push(addressRow('/api/roles/' + mine.num + '/plugin/', 'ctl-role'));
+            kids.push(line(T('containers.panel.ctl_role_hint'), 'ctl-role-hint', 'meta cpanel-hint'));
+        } else if (!canEdit) {
+            kids.push(line(T('containers.panel.ctl_no_role_ro'), 'ctl-no-role'));
+        } else {
+            kids.push(line(T('containers.panel.ctl_no_role'), 'ctl-no-role'));
+            const num = h('input', { type: 'number', min: '1', max: '999999', 'data-cp': 'ctl-new-num',
+                                     placeholder: T('settings.roles.new_num_ph'), 'aria-label': T('settings.roles.num') });
+            const lbl = h('input', { type: 'text', 'data-cp': 'ctl-new-label', value: s.name,
+                                     'aria-label': T('settings.roles.label') });
+            const status = h('p', { class: 'cpanel-status', 'data-cp': 'ctl-status' });
+            kids.push(h('div', { class: 'cpanel-row' }, [num, lbl, push(T('containers.panel.ctl_create'), async () => {
+                if (!lbl.value.trim()) { say(status, '✕ ' + T('settings.roles.need_label'), 'err'); return; }
+                const rr = await call('/api/roles', 'POST', { label: lbl.value.trim(), num: num.value.trim() || null,
+                                                             instance_uuid: uuid, expect_type: s.dc.type || null });
+                if (!rr.ok) { say(status, '✕ ' + (rr.j.error || ('HTTP ' + rr.code)), 'err'); return; }
+                renderControl();
+            }, { 'data-cp': 'ctl-create' })]));
+            // Take over: the gesture of a REPLACEMENT — the tool keeps its address. Offline ones first:
+            // an online one is held by another container, which it would leave.
+            const others = roles.filter((x) => x.instance_uuid !== uuid)
+                                .sort((a, b) => (a.online - b.online) || (a.num - b.num));
+            if (others.length) {
+                const sel = h('select', { 'data-cp': 'ctl-take-select', 'aria-label': T('containers.panel.ctl_take') },
+                    [h('option', { value: '', text: T('containers.panel.ctl_take_ph') })].concat(others.map((x) =>
+                        h('option', { value: String(x.num), text: x.num + ' — ' + (x.label || x.key)
+                            + (x.online ? ' (' + fmt('containers.panel.ctl_take_held', { name: x.hostname || '?' }) + ')'
+                                        : ' (' + T('settings.roles.offline') + ')') }))));
+                kids.push(h('div', { class: 'cpanel-row' }, [sel, push(T('containers.panel.ctl_take'), async () => {
+                    const x = others.find((o) => String(o.num) === sel.value);
+                    if (!x) return;
+                    if (x.online && !window.confirm(fmt('containers.panel.ctl_take_confirm',
+                                                        { num: x.num, name: x.hostname || '?' }))) return;
+                    const rr = await call('/api/roles/' + x.num, 'POST', { instance_uuid: uuid });
+                    if (!rr.ok) { say(status, '✕ ' + (rr.j.error || ('HTTP ' + rr.code)), 'err'); return; }
+                    renderControl();
+                }, { 'data-cp': 'ctl-take' })]));
+            }
+            kids.push(status);
+        }
+        B.replaceChildren(...kids);
     }
 
     window.BobiContainerPanel = {

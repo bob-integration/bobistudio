@@ -52,6 +52,24 @@ def resolve_dpdk_pci(ifname, declared, probe):
     return None, "not_found"
 
 
+def takes_primary_bridge(ifname, pair_role, current_primary, rows):
+    """Whether saving `ifname` as a media port makes it the node's PRIMARY port (the compat bridge
+    nodes.mtl_iface / media_ip, placed first in the engine's port list).
+
+    A red leg always does. A port without a pair role does only when no OTHER declared media port
+    already holds the bridge: a second standalone port used to take it, which silently swapped the
+    engine's first port — the one that carries PTP (dl-360-1, 2026-11-29)."""
+    if pair_role == "red":
+        return True
+    if pair_role is not None:
+        return False
+    cur = (current_primary or "").strip()
+    if not cur or cur == ifname:
+        return True
+    return not any((r.get("ifname") or "").strip() == cur and r.get("role") == "media2110"
+                   for r in (rows or []))
+
+
 def _deps(setting_for, set_setting, del_setting, groups, alert):
     """Real accessors for whatever was not injected."""
     if setting_for is None:

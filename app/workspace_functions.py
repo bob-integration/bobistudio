@@ -54,7 +54,10 @@ def _optional(p):
 def _choice_param(action):
     """The single choice parameter of `action`, or None. Other parameters must be optional."""
     params = action.get("params") or []
-    choices = [p for p in params if p.get("options_from") in _LIVE_CHOICE or p.get("options_endpoint")]
+    # A `scope` parameter (the mixer's `me`, M/E 1 by default) says WHERE the action applies,
+    # never which value the row picks: it stays optional and is never the choice.
+    choices = [p for p in params if not p.get("scope")
+               and (p.get("options_from") in _LIVE_CHOICE or p.get("options_endpoint"))]
     if len(choices) != 1:
         return None
     if not all(_optional(p) for p in params if p is not choices[0]):

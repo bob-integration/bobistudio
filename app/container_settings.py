@@ -35,6 +35,7 @@ def resources_view(vmid):
     t = docker_compute._type_of(c)
     node = db_get_node(c.get("node_id")) if c.get("node_id") else None
     out = {"vmid": vmid, "hostname": c.get("hostname") or "", "status": c.get("status") or "",
+           "status_cause": c.get("status_cause") or "",
            "type": t, "node": ({"id": node["id"], "name": node.get("name") or ""} if node else None),
            "engine": docker_compute.is_mtl_type(t),
            "levels": [{"id": l, "value": cpu_weight.WEIGHTS[l]} for l in cpu_weight.LEVELS]}
@@ -76,7 +77,84 @@ def resources_view(vmid):
             # None = not measured (node unreachable): never shown as « applied ».
             out["coherent"] = line.get("coherent")
             out["protection"] = line.get("protection")
+    fab = fabric_view(vmid, node["id"] if node else None, out)
+    if fab:
+        out["fabric"] = fab
     return out
+
+
+def fabric_view(vmid, node_id, own):
+    """Where a cut wall's work runs (compositor fabric), or None for an ordinary container.
+
+    A wall cut by the fabric composes its tiles in SHARD containers; the wall itself only
+    assembles. Its panel showed the assembler's own cores alone (2 for #1513 on 2026-12-06, the
+    wall held 8), and a shard's level read « set on this container » although the fabric resyncs
+    it from its walls at every pass (cf. compositor_fabric, levels inherited 2026-11-23).
+      · assembler → {role: "assembler", shards: [{vmid, hostname, status, level, cores, assigned}],
+                     own_cores, shard_cores, total_cores}  (cores = dedicated reservation, 0 if shared)
+      · shard     → {role: "shard", walls: [{vmid, hostname}]}"""
+    from . import compositor_fabric, core_pool
+    from .database import db_get_container
+    try:
+        by_parent = compositor_fabric.shards_par_parent()
+    except Exception as e:                                                   # noqa: BLE001
+        log.warning("container settings: fabric registry unreadable (%s)", e)
+        return None
+    walls = sorted(p for p, shards in by_parent.items() if vmid in shards)
+    if walls:
+        return {"role": "shard", "walls": [
+            {"vmid": p, "hostname": (db_get_container(p) or {}).get("hostname") or ""} for p in walls]}
+    shard_ids = sorted(set(by_parent.get(vmid) or []))
+    if not shard_ids:
+        return None
+    allocs = {}
+    shards = []
+    for s in shard_ids:
+        c = db_get_container(s)
+        if not c:
+            continue
+        nid = c.get("node_id")
+        if nid is not None and nid not in allocs:
+            allocs[nid] = core_pool.allocations_by_vmid(nid)
+        shards.append(member_facts(c, allocs.get(nid)))
+    if not shards:
+        return None
+    own_cores = (own.get("cores") or 0) if own.get("dedicated") else 0
+    shard_cores = sum(x["cores"] for x in shards)
+    me = db_get_container(vmid) or {}
+    from .deploy import manual_walls, pooling_modes
+    uuid = str(me.get("instance_uuid") or "")
+    return {"role": "assembler",
+            "pooling": pooling_modes().get(uuid, compositor_fabric.DEFAULT_POOLING),
+            "saturation": "manual" if uuid in manual_walls() else "auto", "shards": shards, "own_cores": own_cores,
+            "shard_cores": shard_cores, "total_cores": own_cores + shard_cores,
+            "assembler": member_facts(me, core_pool.allocations_by_vmid(node_id) if node_id else None)}
+
+
+def member_facts(c, allocs=None):
+    """What a fabric wall member (shard or assembler) holds and costs, from caches only — no call
+    to a node or container: the Murs page lists every wall at once (2026-12-06).
+      cores       dedicated cores reserved (0 = on the shared pool), `assigned` their list;
+      isolation_refused  the kernel refused to isolate them (node health: partition « invalid »);
+      delay       frames this stage adds (index written − index read, `delai_etage_trames`);
+      deadline    its witness {missed, window_s, late_p999_ms}, None when none is published."""
+    from . import cpu_weight, deadlines, metrics, node_health
+    vmid = c.get("vmid")
+    nid = c.get("node_id")
+    iso = (((node_health._last.get(str(nid)) or {}).get("isolation") or {}).get("state") or {})
+    part = iso.get(c.get("docker_name") or "") or {}
+    de = metrics.delai_etage_cache.get(vmid) or {}
+    blk = deadlines.state(vmid)
+    return {"vmid": vmid, "hostname": c.get("hostname") or "", "status": c.get("status") or "",
+            "status_cause": c.get("status_cause") or "",
+            "level": cpu_weight.for_container(c)["niveau"],
+            "cores": len((allocs or {}).get(vmid) or []), "assigned": c.get("pinned_cores") or "",
+            "isolation_refused": part.get("status") == "invalid",
+            "delay": de.get("trames"), "delay_max": de.get("trames_max"),
+            "deadline": None if blk is None else {"missed": blk.get("missed"),
+                                                  "window_s": blk.get("window_s"),
+                                                  "late_p999_ms": blk.get("late_p999_ms")},
+            "version": metrics.version_running_cache.get(vmid)}
 
 
 def realtime_view(vmid, type_):

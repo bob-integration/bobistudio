@@ -82,7 +82,7 @@ def remaining_gestures():
     # suite se mesurera après.
     if not nodes:
         return {"gestures": [{"code": "node", "blocking": True,
-                              "link": "/settings#deploiement/nodes", "params": {}}],
+                              "link": "/settings#deploiement/enroll", "params": {}}],
                 "unmeasured": []}
 
     sans_reseau, a_construire, tags, a_redemarrer = [], [], [], []
@@ -141,17 +141,17 @@ def remaining_gestures():
     # sur un parc, et c'est le même geste au même endroit.
     if sans_reseau:
         gestures.append({"code": "network", "blocking": True,
-                         "link": "/settings#deploiement/nodes",
+                         "link": "/settings#noeuds",
                          "params": {"nodes": ", ".join(sans_reseau)}})
     if a_construire:
         gestures.append({"code": "images", "blocking": True,
-                         "link": "/settings#deploiement/build",
+                         "link": "/settings?focus=deploy-images#deploiement/build",
                          "params": {"nodes": ", ".join(a_construire),
                                     "tags": ", ".join(sorted(set(tags)))}})
 
     if a_redemarrer:
         gestures.append({"code": "io2110_reboot", "blocking": True,
-                         "link": "/settings#deploiement/nodes",
+                         "link": "/settings#noeuds",
                          "params": {"nodes": ", ".join(a_redemarrer)}})
 
     # ── 4. mTLS du plan de contrôle : important, pas bloquant ───────────────
@@ -168,7 +168,7 @@ def remaining_gestures():
                 if (node.get("agent_url") or "").strip() and not node.get("tls_ready")]
     if en_clair:
         gestures.append({"code": "control_plane_tls", "blocking": False,
-                         "link": "/settings#securite",
+                         "link": "/settings?focus=securite-mtls#securite",
                          "params": {"nodes": ", ".join(en_clair)}})
 
     # ── 5. Passerelle WebRTC : utile, pas bloquante ─────────────────────────
@@ -178,11 +178,22 @@ def remaining_gestures():
     # on annonce le geste. C'est l'onglet Services qui liste le service éteint et permet de
     # l'allumer (mesuré sur l'installation d'essai du 2026-11-08 : 36 onglets rendus, aucun
     # « webrtc »).
+    #
+    # ★ THREE STATES, THREE DOORS (tester, 2026-12-06). One link to Services for all of them sent
+    # a fresh install from the public repository to a page where the service is not even listed:
+    # it has to be fetched from the catalogue first. `?focus=` lands on the row itself — the
+    # tester did not see that a Services row unfolds to show its switch.
     try:
-        from . import monitor
+        from . import core_plugins, monitor
+        from . import settings as st
         if not monitor.gateway_ready():
-            gestures.append({"code": "webrtc_gateway", "blocking": False,
-                             "link": "/settings#services", "params": {}})
+            if not core_plugins.is_service("webrtc_gateway"):
+                code, link = "webrtc_gateway_install", "/settings?focus=cat-service-webrtc_gateway#catalogue"
+            elif not st.get("webrtc_enabled"):
+                code, link = "webrtc_gateway", "/settings?focus=svc-row-webrtc_gateway#services"
+            else:
+                code, link = "webrtc_gateway_deploy", "/settings#webrtc"
+            gestures.append({"code": code, "blocking": False, "link": link, "params": {}})
     except Exception as e:                   # noqa: BLE001
         log.debug("remaining_gestures: passerelle WebRTC non mesurée (%s)", e)
         unmeasured.append({"code": "webrtc_gateway", "node": ""})

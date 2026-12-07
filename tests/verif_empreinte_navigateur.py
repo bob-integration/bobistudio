@@ -46,7 +46,7 @@ def node(code, *args):
 
 def main():
     if not shutil.which("node"):
-        print("node absent : garde sautée")
+        print("SKIP(tool): node absent - nothing checked")
         return
     b2 = os.path.join(RACINE, "static/js/blake2b.js")
 

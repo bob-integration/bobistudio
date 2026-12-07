@@ -174,7 +174,13 @@ def api_node_sheet(node_id):
             "gpu_count": node.get("gpu_count") if node.get("gpu_capable") else 0,
             "reported": bool(machine),
         },
-        "bmc": {"configured": bool((node.get("ilo_host") or "").strip())},
+        # Never the password: only whether one is stored (the form keeps it when left empty).
+        "bmc": {"configured": bool((node.get("ilo_host") or "").strip()),
+                "vendor": (node.get("bmc_vendor") or "hpe").strip().lower(),
+                "host": node.get("ilo_host") or "", "user": node.get("ilo_user") or "",
+                "has_password": bool(node.get("ilo_password")),
+                # Declared « no BMC on this machine » (POST /ilo bmc_vendor=none): no warning.
+                "absent": (node.get("bmc_vendor") or "").strip().lower() == "none"},
         "boot": {"last_boot_ts": boot_ts, "uptime_s": snap.get("host_uptime_s")},
         "recovery": last_recovery(node_id, boot_ts),
         "load": {"cpu_pct": cpu_pct, "cpu_scope": cpu_scope, "mem_pct": mem_pct, "disk_pct": disk_pct},
@@ -305,3 +311,51 @@ def api_node_power_check(node_id):
                 bmc_configured=bool((node.get("ilo_host") or "").strip()),
                 containers=_ordered_containers(node_id))
     return jsonify(body)
+
+
+@bp.route("/api/nodes/overview", methods=["GET"])
+@require_login
+def api_nodes_overview():
+    """What the overview of Réglages → Nœuds & Matériel adds to `/api/nodes`: per node the signal
+    cards with their names, the real-time aptitude verdict, PTP, whether it carries the controller,
+    how many of its containers are on air, the BMC state; and the controller itself.
+
+    Read from the base and the last health snapshots only — no node is probed: the page already
+    pays for `/api/nodes`, and an overview must stay cheap enough to open first."""
+    from .. import container_net, ha, node_aptitude, signal_cards
+    from ..database import db_get_nodes
+    from ..version import VERSION
+    tous = db_get_containers()
+    air = air_map(tous)
+    ifaces = {}
+    try:
+        from ..database import get_db
+        for r in get_db().execute("SELECT node_id, pci, role, model FROM node_interfaces"):
+            ifaces.setdefault(r[0], []).append({"pci": r[1], "role": r[2], "model": r[3]})
+    except Exception as e:                                     # noqa: BLE001
+        log.warning("nodes overview: interfaces unreadable: %s", e)
+    out, controller_node = [], None
+    for node in db_get_nodes():
+        if node.get("status") == "pending" and node.get("enroll_token"):
+            continue                                   # a token waiting for its server is not a node yet
+        nid = node["id"]
+        snap, _online, _age = _snapshot(nid)
+        aio = container_net.est_tout_en_un(node)
+        if aio:
+            controller_node = nid
+        sheet = node_aptitude.get(nid)
+        ptp = snap.get("ptp") or None
+        vendor = (node.get("bmc_vendor") or "hpe").strip().lower()
+        out.append({
+            "id": nid,
+            "all_in_one": aio,
+            "cards": signal_cards.describe(snap.get("machine"), ifaces.get(nid)),   # last known, even offline
+            "aptitude": {"verdict": sheet.get("verdict"), "ts": sheet.get("ts")} if sheet else None,
+            "ptp": {"locked": ptp.get("locked"), "offset_ns": ptp.get("offset_ns")} if ptp else None,
+            "onair": sum(1 for c in tous if c.get("node_id") == nid and air.get(c.get("vmid"))),
+            "bmc": {"configured": bool((node.get("ilo_host") or "").strip()), "absent": vendor == "none",
+                    "vendor": vendor},
+        })
+    return jsonify({"ok": True, "nodes": out,
+                    "controller": {"version": VERSION, "role": ha.role(), "ha": bool(ha.peer_url()),
+                                   "node_id": controller_node}})

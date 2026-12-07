@@ -15,8 +15,8 @@ Compilés ou installés dans les images Docker distribuées avec le produit.
 | Composant | Version épinglée | Rôle | Licence | Source |
 |---|---|---|---|---|
 | **MXL SDK** (`libmxl`) | `v1.1.0` | Bus vidéo/audio en mémoire partagée — transport interne | **Apache-2.0** | <https://github.com/dmf-mxl/mxl> |
-| **Intel Media Transport Library** (`libmtl`) | `32b1b4e9` | Émission/réception ST 2110 en kernel-bypass | **BSD-3-Clause** | <https://github.com/OpenVisualCloud/Media-Transport-Library> |
-| **DPDK** | via MTL | Pilotes réseau en espace utilisateur | BSD-3-Clause | <https://www.dpdk.org/> |
+| **Intel Media Transport Library** (`libmtl`) | `v26.09` (`9762c314`) | Émission/réception ST 2110 en kernel-bypass | **BSD-3-Clause** | <https://github.com/OpenVisualCloud/Media-Transport-Library> |
+| **DPDK** | `26.07`, via MTL | Pilotes réseau en espace utilisateur | BSD-3-Clause | <https://www.dpdk.org/> |
 | **FFmpeg** | `7:7.1.5` (Debian trixie) | Encodage, décodage, conversion (processus séparé) | **GPL-2.0+** — voir ci-dessous | <https://ffmpeg.org/> |
 | **GStreamer** | `1.26.2` / `1.26.3` (Debian trixie) | Pipelines média (player, recorder) — jeux `base`, `good`, `bad`, `ugly`, `libav` | **LGPL-2.0+** pour l'essentiel — voir ci-dessous | <https://gstreamer.freedesktop.org/> |
 | **bmx** (BBC, avec libMXF / libMXF++) | `v1.6` | Écriture du MXF « lisible pendant l'enregistrement » du recorder (`raw2bmx`) — image média | **BSD-3-Clause** — texte copié dans l'image (`licenses/BSD-3-Clause-bmx.txt`) | <https://github.com/bbc/bmx> |
@@ -252,6 +252,11 @@ d'ailleurs, ce qui est notre cas (Debian). C'est à ce titre que Debian les publ
 
 La condition à tenir est simple et **doit être respectée** : les mentions de copyright et le
 bloc de licence entier sont conservés en tête de chaque fichier. **Ne pas éditer ces fichiers.**
+
+**Correctif du pilote sous PREEMPT_RT** (`node_agent/host_drivers/patches/`) : un patch de
+`bmio_client.h`, fichier du pilote placé sous la même licence permissive de Blackmagic Design.
+Le patch porte la mention de copyright et le bloc de licence entier, comme elle l'exige. Ni le
+pilote, ni sa partie précompilée, ni un module compilé ne sont fournis.
 
 ⚠️ Le **pilote** Desktop Video, lui, n'est pas redistribuable et n'est embarqué nulle part : il
 s'installe à la main sur le nœud (cf. `docs/chantiers/DECKLINK.md`, §5). Seuls les en-têtes sont ici.

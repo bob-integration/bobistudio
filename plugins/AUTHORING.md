@@ -72,6 +72,9 @@ nobody can trigger it, and nothing says so.
 | discrete action, file load, recall | `actions[]`, with `options_endpoint` for a live list |
 | state readable as a **condition** | published in `/state`, declared in `control.read_endpoints` |
 
+An action parameter that says WHERE the action applies rather than what it picks (the mixer's
+`me`, with a default) carries `"scope": true`: the workspace never turns it into a choice row.
+
 Every action or `param_tree` target must appear in `control.endpoints`: the proxy **refuses** an
 undeclared path, and the macro then "succeeds" while changing nothing.
 
@@ -487,6 +490,31 @@ break, both silently:
 `tests/check_i18n_scope.py` enforces this in CI. It was written after finding 444 palette keys
 sitting in the core for 19 plugins out of 20 — only `hello_world`, written after this rule
 existed, got it right.
+
+---
+
+## Settings tab (`ui.settings_tab`)
+
+A plugin whose settings are for the whole cluster, not for one container, gets its own tab in
+Settings instead of scattering them across tabs that do not bear its name:
+
+```json
+"ui": { "settings_tab": "settings_tab.html" }
+```
+
+- The tab exists only while the plugin is **installed and enabled**. An instance without it
+  shows no empty tab.
+- The core owns the tab: its button, its panel, where it goes. The file is only the panel's
+  **content**. Every plugin tab sits in the « Plugins » group, next to « Installed ».
+- The file is a Jinja template, rendered **in the orchestrator**, like `hooks.py`. It gets the
+  page globals (`_`, `has_perm`…), plus `plugin_type` and `splash_plugins`. If it does not
+  render, its tab is dropped and the Settings page still loads.
+- Values are read and saved through `/api/settings`, so the keys must be known to the core's
+  settings. Labels follow the plugin's i18n rule above: `plugin.<type>.settings.*`.
+- The orchestrator reads the template from the plugin's **current** version.
+
+Example: `plugins/multiview/settings_tab.html` (startup splash and composition fabric).
+Guard: `tests/verif_onglet_reglages_plugin.py`.
 
 ---
 

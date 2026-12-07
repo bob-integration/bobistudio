@@ -132,16 +132,17 @@ def start():
 
     def _loop():
         while not _stop.wait(POLL_S):
-            try:
-                COLLECTOR.tick()
-            except Exception:
-                log.exception("ops_journal_events: collection pass failed")
+            liveness.tick("ops-journal-events", COLLECTOR.tick, log=log)
 
+    from . import liveness
     _stop.clear()
+    liveness.arm("ops-journal-events")
     _thread = threading.Thread(target=_loop, daemon=True, name="ops-journal-events")
     _thread.start()
     return _thread
 
 
 def stop():
+    from . import liveness
+    liveness.disarm("ops-journal-events")
     _stop.set()

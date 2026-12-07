@@ -1,0 +1,43 @@
+{
+ "_readme": [
+  "Read by tools/run_tests.py. Regenerate a profile with: tools/run_tests.py --profile <name> --update-baseline, then REVIEW the diff.",
+  "undeclared: per file, the number of output lines that use the abstention vocabulary without the SKIP(<cause>): form. Transition debt and false positives only - this section must shrink, never grow.",
+  "profiles.<name>.allowed_causes: the abstention causes that are legitimate there. profiles.<name>.declared: per file, the number of SKIP lines expected (null = counts not enforced). One more than recorded fails the run.",
+  "ci = the working repository on a GitHub runner: every tool is installed and every submodule checked out, so `tool` and `component` abstentions are failures. ci-public = the derived public repository, where most plugins are absent by design.",
+  "ci.declared was SEEDED on 2026-11-12 from CI run 40236890587 (2026-10-25, 306 files) and from reading the sources, not from a run of this runner on a GitHub runner: record it for real on the first run (--update-baseline), then review."
+ ],
+ "undeclared": {},
+ "profiles": {
+  "local": {
+   "allowed_causes": [
+    "root",
+    "tool",
+    "component",
+    "env"
+   ],
+   "declared": null
+  },
+  "ci": {
+   "allowed_causes": [
+    "root",
+    "env"
+   ],
+   "declared": {
+    "tests/verif_capacite_gui.py": 1,
+    "tests/verif_console_plugins_temps_reel.py": 1,
+    "tests/verif_get_api_injoignable.py": 1,
+    "tests/verif_get_choix_version.py": 1,
+    "tests/verif_mode_web.py": 1,
+    "tests/verif_nmos_bcp00703.py": 1
+   }
+  },
+  "ci-public": {
+   "allowed_causes": [
+    "root",
+    "env",
+    "component"
+   ],
+   "declared": null
+  }
+ }
+}

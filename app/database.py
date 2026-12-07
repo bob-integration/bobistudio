@@ -511,6 +511,19 @@ def init_db():
         # Un conteneur ne sert qu'UN emplacement (index partiel : les NULL ne collisionnent pas).
         db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_production_roles_instance "
                    "ON production_roles(instance_uuid) WHERE instance_uuid IS NOT NULL")
+        # Numbers that served once (2026-12-06). A number can now be CHOSEN at creation; it must
+        # still never be one a panel may have been configured on. AUTOINCREMENT alone protected
+        # only the automatic numbers. Created once with every gap below the current sequence:
+        # those rows were deleted before deletions were recorded, so they count as used.
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                          "AND name='production_roles_retired'").fetchone():
+            db.execute("CREATE TABLE production_roles_retired (num INTEGER PRIMARY KEY, "
+                       "retired_at TEXT)")
+            seq = db.execute("SELECT seq FROM sqlite_sequence WHERE name='production_roles'").fetchone()
+            live = {r[0] for r in db.execute("SELECT num FROM production_roles").fetchall()}
+            now = datetime.now().isoformat()
+            db.executemany("INSERT INTO production_roles_retired (num, retired_at) VALUES (?, ?)",
+                           [(n, now) for n in range(1, (seq[0] if seq else 0) + 1) if n not in live])
         db.execute('''CREATE TABLE IF NOT EXISTS projects (
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
             name        TEXT NOT NULL,
@@ -1110,6 +1123,10 @@ def init_db():
             db.execute("ALTER TABLE nodes ADD COLUMN tls_ready INTEGER DEFAULT 0")
         if "node_cert" not in cols_n:
             db.execute("ALTER TABLE nodes ADD COLUMN node_cert TEXT")
+        # Pinned engine image: a build or a rollback never rewrites `nodes.image` of a pinned node
+        # (a bench image on one node was replaced by the fleet tag at the next build).
+        if "image_pinned" not in cols_n:
+            db.execute("ALTER TABLE nodes ADD COLUMN image_pinned INTEGER DEFAULT 0")
         # Modèle « interface → rôle » par nœud (refonte réseau 2026-06) : source de vérité de ce à
         # quoi sert chaque NIC d'un nœud. Subsume mtl_iface/media_ip/parent docker_network qui restent
         # synchronisés (pont de compat — cf. routes api_node_interfaces). Rôles : management |
@@ -2717,9 +2734,28 @@ def db_role_slugify(label, taken=None):
         key, n = f"{base}_{n}", n + 1
     return key
 
-def db_role_create(label, expect_type=None, instance_uuid=None, key=None):
+ROLE_NUM_MAX = 999999
+
+
+def db_role_num_free(num):
+    """True if `num` can be given to a new emplacement: in range, not in use, never used."""
+    try:
+        num = int(num)
+    except (TypeError, ValueError):
+        return False
+    if not 1 <= num <= ROLE_NUM_MAX:
+        return False
+    with get_db() as db:
+        return not (db.execute("SELECT 1 FROM production_roles WHERE num=?", (num,)).fetchone()
+                    or db.execute("SELECT 1 FROM production_roles_retired WHERE num=?",
+                                  (num,)).fetchone())
+
+
+def db_role_create(label, expect_type=None, instance_uuid=None, key=None, num=None):
     """Crée un emplacement et retourne sa ligne. `key` figée ici (slug du libellé si absente).
-    Lève ValueError si la clé est déjà prise ou si le conteneur sert déjà un emplacement."""
+    `num` CHOSEN (2026-12-06): accepted only if free and never used (db_role_num_free); absent,
+    the next automatic number. Lève ValueError si la clé ou le numéro est pris, ou si le
+    conteneur sert déjà un emplacement."""
     label = (label or "").strip()
     if not label:
         raise ValueError("libellé vide")
@@ -2728,11 +2764,17 @@ def db_role_create(label, expect_type=None, instance_uuid=None, key=None):
         raise ValueError(f"clé « {key} » déjà utilisée")
     if instance_uuid and db_role_for_instance(instance_uuid):
         raise ValueError("ce conteneur sert déjà un emplacement")
+    if num not in (None, ""):
+        if not db_role_num_free(num):
+            raise ValueError(f"numéro {num} : déjà utilisé, retiré ou hors de 1..{ROLE_NUM_MAX}")
+        num = int(num)
+    else:
+        num = None
     with get_db() as db:
         cur = db.execute(
-            "INSERT INTO production_roles (key, label, expect_type, instance_uuid, created_at) "
-            "VALUES (?,?,?,?,?)",
-            (key, label, expect_type or None, instance_uuid or None, datetime.now().isoformat()))
+            "INSERT INTO production_roles (num, key, label, expect_type, instance_uuid, created_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (num, key, label, expect_type or None, instance_uuid or None, datetime.now().isoformat()))
         db.commit()
         num = cur.lastrowid
     return db_role_get(num)
@@ -2766,8 +2808,12 @@ def db_role_bind(num, instance_uuid):
     return db_role_get(num)
 
 def db_role_delete(num):
+    """Deletes an emplacement; its number is RETIRED, never given again (a panel may still aim at it)."""
     with get_db() as db:
         cur = db.execute("DELETE FROM production_roles WHERE num=?", (num,))
+        if cur.rowcount > 0:
+            db.execute("INSERT OR IGNORE INTO production_roles_retired (num, retired_at) VALUES (?, ?)",
+                       (num, datetime.now().isoformat()))
         db.commit()
         return cur.rowcount > 0
 
@@ -3026,11 +3072,13 @@ def db_update_node(node_id, **fields):
                # Même raison que la ligne au-dessus : hors de cette liste, l'écriture ne lève
                # rien et ne fait rien — l'interface afficherait le mode choisi, la base garderait
                # l'ancien, et c'est la base qui déploie.
-               "container_net_mode", "container_net_subnet", "container_net_shim_ip")
+               "container_net_mode", "container_net_subnet", "container_net_shim_ip",
+               "image_pinned")
     sets, args = [], []
     for k, v in fields.items():
         if k in allowed and v is not None:
-            sets.append(f"{k}=?"); args.append(int(v) if k in ("mtl_capable", "gpu_capable", "tls_ready") else v)
+            sets.append(f"{k}=?")
+            args.append(int(v) if k in ("mtl_capable", "gpu_capable", "tls_ready", "image_pinned") else v)
     if not sets:
         return
     args.append(node_id)
@@ -3855,6 +3903,8 @@ ALERT_KINDS = (
     "resource",     # CPU/RAM/bande passante mémoire/GPU
     "advisory",     # avis remonté par un plugin (l'exploitant arbitre)
     "webhook",      # sortie d'alerte elle-même en échec (canal mail/webhook injoignable)
+    "liveness",     # orchestrator background loop that no longer completes its ticks, or does
+                    # again (app/liveness.py, 2026-11-12)
     "ui",           # interface elle-même en défaut : un bloc <script> de gabarit dont la syntaxe
                     # est invalide met HORS SERVICE toutes les fonctions de sa page côté navigateur,
                     # sans que le serveur ne s'en aperçoive (il rend la page normalement). Contrôlé
@@ -4331,6 +4381,14 @@ def db_update_deploy_config(vmid, type_script, params):
     try:
         from .projects import notify_container_changed
         notify_container_changed(vmid)
+    except Exception:
+        pass
+    # Open Cables / Monitoring / home screens get the new wiring now, not at the next tick (only
+    # sets an event of the running topics, app/live_topics.py).
+    try:
+        from .live_topics import poke
+        poke("topology:")
+        poke("summary:")
     except Exception:
         pass
 
@@ -6455,6 +6513,42 @@ def db_api_token_creer(user_id, label=None, created_by=None):
     return cur.lastrowid, jeton
 
 
+_token_touch_lock = threading.Lock()
+_token_touch_pending = {}       # token id → thread writing its last_used_at
+
+
+def _api_token_touch(token_id, ip):
+    """Writes last_used_at OFF the request path, at most one write in flight per token.
+
+    A write waits for the database write lock: up to 79 ms measured on 2026-12-05 (busy WAL).
+    Done inline, it landed on one request per token per minute — the proxied mixer command that
+    took 137 ms instead of 13. The date is bookkeeping; the request does not wait for it."""
+    with _token_touch_lock:
+        th = _token_touch_pending.get(token_id)
+        if th is not None and th.is_alive():
+            return
+
+        def _run():
+            try:
+                db = get_db()
+                db.execute("UPDATE api_tokens SET last_used_at = ?, last_used_ip = ? WHERE id = ?",
+                           (datetime.now().isoformat(timespec="seconds"), ip, token_id))
+                db.commit()
+            except Exception as e:                                          # noqa: BLE001
+                log.debug("token %s: last_used_at not written (%s)", token_id, e)
+        th = threading.Thread(target=_run, name="api-token-touch", daemon=True)
+        _token_touch_pending[token_id] = th
+    th.start()
+
+
+def api_token_touch_wait(timeout=5.0):
+    """Waits for the pending last_used_at writes (tests)."""
+    with _token_touch_lock:
+        threads = list(_token_touch_pending.values())
+    for th in threads:
+        th.join(timeout)
+
+
 def db_api_token_resoudre(jeton, ip=None):
     """Jeton en clair → ligne `users` du porteur, ou None.
 
@@ -6479,9 +6573,7 @@ def db_api_token_resoudre(jeton, ip=None):
             frais = (datetime.now() - datetime.fromisoformat(vu)).total_seconds() \
                     < API_TOKEN_TOUCH_S
         if not frais:
-            db.execute("UPDATE api_tokens SET last_used_at = ?, last_used_ip = ? WHERE id = ?",
-                       (datetime.now().isoformat(timespec="seconds"), ip, r["id"]))
-            db.commit()
+            _api_token_touch(r["id"], ip)
     except (TypeError, ValueError) as e:
         # Une date illisible ne doit pas refuser un accès VALIDE : on renonce au marquage, pas
         # à l'authentification.

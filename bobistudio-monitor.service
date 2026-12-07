@@ -1,0 +1,32 @@
+[Unit]
+Description=Bobi.Studio monitoring process
+# Split orchestrator (app/monitor_process.py): the monitoring loops run here, the web in
+# bobistudio.service started with BOBI_PROCESS_ROLE=web (drop-in process-split.conf).
+# Installed, enabled and removed by `python -m app.process_split on|off` or the installer:
+# never enable this unit by hand without the web drop-in, both processes would monitor.
+#
+# PartOf: `systemctl restart bobistudio` (update, rollback, HA promotion, topnav button)
+# restarts this unit too, so the two processes never run different code.
+# After: stopped BEFORE the web, started AFTER it. That is only the start of the web's process;
+# ExecStartPre waits until the web listens, i.e. has run init_db: two schema migrations at once
+# must not happen.
+PartOf=bobistudio.service
+After=bobistudio.service network-online.target
+
+[Service]
+WorkingDirectory=/opt/bobistudio
+Environment=BOBI_PROCESS_ROLE=monitor
+ExecStartPre=/opt/bobistudio/venv/bin/python -m app.process_split wait-web
+ExecStart=/opt/bobistudio/venv/bin/python -m app.monitor_process
+TimeoutStartSec=200
+Restart=always
+RestartSec=5
+LimitNOFILE=65536
+# The application log is bobistudio-monitor.log, written by the process itself (same rotation
+# as the web's); stdout and stderr only carry what escapes it.
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+# Started whenever the web unit starts (boot included), after it.
+WantedBy=bobistudio.service

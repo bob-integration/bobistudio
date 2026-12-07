@@ -934,8 +934,10 @@ def plugin_proxy(vmid, p):
     #   LUI qui porte la liste des chemins autorisés : un endpoint de lecture ajouté au manifeste
     #   restait donc refusé en 403 jusqu'au prochain déploiement ou redémarrage, sans que rien ne
     #   dise pourquoi — le message parlait du plugin.json, qui était pourtant déjà correct sur le
-    #   disque. `rescan_if_changed` est throttlé à 1 Hz (une poignée de stat()).
-    plugins.rescan_if_changed()
+    #   disque. The check runs in the BACKGROUND (2026-12-05: inline, it cost a command up to
+    #   300 ms, cf. plugins.rescan_in_background); a path about to be refused is re-checked
+    #   synchronously below, so a freshly declared endpoint is still never refused.
+    plugins.rescan_in_background()
     c = db_get_container(vmid)
     dc = _load_dc(c) if c else None
     m = plugins.get((dc or {}).get("type"))
@@ -950,6 +952,12 @@ def plugin_proxy(vmid, p):
         return _flux
     read_only = set(ctrl.get("read_endpoints") or [])
     allowed = set(ctrl.get("endpoints") or []) | read_only
+    if allowed and ("/" + p) not in allowed and plugins.rescan_if_changed(force=True):
+        # Manifest changed on disk: judge on the fresh registry (rare path, never a hot one).
+        m = plugins.get(m["type"]) or m
+        ctrl = m.get("control") or {}
+        read_only = set(ctrl.get("read_endpoints") or [])
+        allowed = set(ctrl.get("endpoints") or []) | read_only
     if allowed and ("/" + p) not in allowed:
         return jsonify({"error": f"/{p} n'est pas autorisé pour le type {m['type']} (non listé dans control.endpoints du plugin.json)"}), 403
     is_read = request.method == "GET" and ("/" + p) in read_only
@@ -1118,6 +1126,20 @@ _MV_STYLE_PERSIST = ("show_no_signal", "freeze_detect_s", "show_proxy",
                      "default_template", "default_template_ref")
 
 def _persist_multiview_hot(vmid, dc, kind, body):
+    """Read-modify-write of `deploy_config`, on the config read FRESH under the vmid lock.
+
+    `dc` is the snapshot the request read before forwarding: a multi-window gesture (panel
+    applied to a selection, « paste settings ») posts one /window per tile at once, each request
+    edits its own idx in that same snapshot, and the last write dropped the others — the wall
+    showed every tile changed, the base kept one (2026-12-04). `dc` is only a fallback."""
+    from ..vmlocks import verrou_vmid
+    with verrou_vmid(vmid, op="config"):
+        c = db_get_container(vmid)
+        fresh = _load_dc(c) if c else None
+        return _persist_multiview_hot_locked(vmid, fresh if fresh is not None else dc, kind, body)
+
+
+def _persist_multiview_hot_locked(vmid, dc, kind, body):
     """Reporte un hot-apply window/style dans `deploy_config`. Renvoie True si la config a
     RÉELLEMENT changé (l'appelant s'en sert pour ne re-planifier le tissu qu'alors).
 

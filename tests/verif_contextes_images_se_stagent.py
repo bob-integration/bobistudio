@@ -62,8 +62,7 @@ not_checked = []
 
 
 def abstain(title, why):
-    print("  NOT CHECKED  %s" % title)
-    print("               → %s" % why)
+    print("  SKIP(component): %s - %s" % (title, " ".join(why.split())))
     not_checked.append(title)
 
 
@@ -175,7 +174,7 @@ else:
 
 print()
 if not_checked:
-    print("── NOT CHECKED on this tree (%d): %s" % (len(not_checked), " · ".join(not_checked)))
+    print("── %d abstention(s) on this tree: %s" % (len(not_checked), " · ".join(not_checked)))
 if ko:
     print("✗ %d failure(s): %s" % (len(ko), " · ".join(ko[:4])))
     sys.exit(1)

@@ -107,6 +107,13 @@ def _gzip_member(t, name, workdir):
     return path, "sha256:" + h.hexdigest(), os.path.getsize(path)
 
 
+def tar_config_digest(tar_path):
+    """Config digest (the image ID) of a `docker save` tar, without compressing anything."""
+    cfg, _layers, t = read_save(tar_path)
+    t.close()
+    return "sha256:" + hashlib.sha256(cfg).hexdigest()
+
+
 def build(tar_path, workdir, tag=None, progress=None):
     """Prepare the OCI image from a `docker save` tar. → dict(config, config_digest, layers=[{path,
     digest, size}], manifest (bytes), digest). Layer files live in `workdir` (caller deletes it)."""

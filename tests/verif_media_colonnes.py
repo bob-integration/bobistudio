@@ -52,7 +52,7 @@ spec = importlib.util.spec_from_file_location("media_scan", os.path.join(ROOT, "
 scan = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scan)
 if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
-    print("ffmpeg absent : sonde sautée")
+    print("SKIP(tool): ffmpeg/ffprobe absent - probe section not run")
 else:
     with_d, without = os.path.join(TMP, "avec.mp4"), os.path.join(TMP, "sans.mp4")
     base = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=64x36:d=0.2", "-c:v", "libx264", "-y"]
@@ -125,7 +125,7 @@ check(after("2025-12-31") == sorted([ida, idb]) and after("2026-01-04") == [],
 print("3. Interface : ordre des colonnes")
 JS = os.path.join(ROOT, "static", "js", "media_library.js")
 if not shutil.which("node"):
-    print("node absent : section sautée")
+    print("SKIP(tool): node absent - column order section not run")
 else:
     prog = r"""
 const M = require(process.argv[2]); const D = ['duration','format','audio','copies'];

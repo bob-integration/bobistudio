@@ -152,6 +152,18 @@ class _NoHostnameHTTPSAdapter(HTTPAdapter):
         kw["assert_hostname"] = False
         return super().proxy_manager_for(*a, **kw)
 
+    def cert_verify(self, conn, url, verify, cert):
+        """Our context already holds THE trust anchor (our CA). requests would set `ca_certs` to
+        its public bundle (certifi) on every connection, and urllib3 then loads it INTO the shared
+        context: after one call the context trusted ~120 public CAs, and with hostname checking
+        off, any publicly issued certificate passed for a container agent (found 2026-12-05). The
+        reload also cost ~9 ms of CPU per connection, and the agent speaks HTTP/1.0, so every
+        call is a new connection. The chain stays required, whatever `verify` a caller passes."""
+        super().cert_verify(conn, url, verify, cert)
+        conn.ca_certs = None
+        conn.ca_cert_dir = None
+        conn.cert_reqs = "CERT_REQUIRED"
+
 
 _agent_tls_enabled = None      # cache tri-état : None=non résolu, True/False
 _agent_session_https = None
@@ -1551,6 +1563,34 @@ def _fresh_stored_params(vmid, t, params):
     return fresh
 
 
+def _same_fps(a, b):
+    """Two declared cadences, as stored ("25.0") or as the flow says (25, "30000/1001")."""
+    try:
+        return abs(float(a) - float(b)) < 1e-6
+    except (TypeError, ValueError):
+        return str(a or "") == str(b or "")
+
+
+def _cell_format_update(e, fmt):
+    """The multiview cell `e` with its declared source format brought up to `fmt` (`_shm_fmt`), or
+    None if nothing differs. Size, cadence, scan and colorimetry are all compared: a source going
+    1080p50 -> 1080i25 keeps its size, and the size alone used to be the trigger — measured on
+    dl-360-1 (2026-12-02), wall 1406 kept « p50 » on a 25i source, so its format label was wrong and
+    the fabric could not share that cell with a wall deployed later (the format is in the cell's
+    signature): one tile computed three times."""
+    nw, nh = int(fmt["w"]), int(fmt["h"])
+    upd = {}
+    if int(e.get("in_w") or 0) != nw or int(e.get("in_h") or 0) != nh:
+        upd["in_w"], upd["in_h"] = nw, nh
+    if fmt.get("fps") is not None and not _same_fps(e.get("in_fps"), fmt.get("fps")):
+        upd["in_fps"] = fmt.get("fps") or ""
+    if fmt.get("scan") and str(e.get("in_scan") or "p") != str(fmt.get("scan")):
+        upd["in_scan"] = fmt.get("scan")
+    if fmt.get("colorimetry") is not None and str(e.get("in_colorimetry") or "") != str(fmt.get("colorimetry") or ""):
+        upd["in_colorimetry"] = fmt.get("colorimetry") or ""
+    return {**e, **upd} if upd else None
+
+
 def refresh_consumers_of_source(producer_vmid):
     """Après un (re)déploiement de la SOURCE (son flux MXL est alors RECRÉÉ — même si le format est
     identique : un nouveau flux, les abonnés restant collés à l'ancien lisent du garbage), rafraîchit
@@ -1606,13 +1646,9 @@ def refresh_consumers_of_source(producer_vmid):
                 fmt = _shm_fmt(src)
                 if not fmt or not fmt.get("w") or not fmt.get("h"):
                     continue
-                nw, nh = int(fmt["w"]), int(fmt["h"])
-                if int(e.get("in_w") or 0) != nw or int(e.get("in_h") or 0) != nh:
-                    e = dict(e); e["in_w"] = nw; e["in_h"] = nh
-                    if fmt.get("fps") is not None: e["in_fps"] = fmt.get("fps") or ""
-                    if fmt.get("scan"): e["in_scan"] = fmt.get("scan")
-                    if fmt.get("colorimetry") is not None: e["in_colorimetry"] = fmt.get("colorimetry") or ""
-                    fc[i] = e; changed = True
+                ne = _cell_format_update(e, fmt)
+                if ne is not None:
+                    fc[i] = ne; changed = True
             if not changed:
                 continue
             cp = dict(cp); cp["flux_config"] = fc
@@ -1841,14 +1877,20 @@ def version_for_this_core(vmid, type_script, version, explicit, hostname=None):
 
 
 def deployer_script(vmid, type_script, params, script_path="/opt/script/main.py", version=None,
-                    script_content=None, hot_only_keys=None):
+                    script_content=None, hot_only_keys=None, actor=None):
     """Point d'entrée déploiement — SÉRIALISÉ PAR VMID (vmlocks) : deux opérations de
     cycle de vie concurrentes sur le même vmid (deploy/destroy/restart) raceraient sinon sur
     l'agent-nœud / l'API Docker. RLock → réentrant dans le même thread (compute → chemin agent,
-    ou route qui tient déjà verrou_vmid)."""
+    ou route qui tient déjà verrou_vmid).
+
+    `actor` : auteur du geste, RÉSOLU DANS LE FIL DE LA REQUÊTE par la vue
+    (`ops_journal.current_actor()`). Toutes les routes de déploiement dispatchent dans un thread,
+    où le contexte Flask a disparu : résoudre l'auteur ici l'écrirait « automatique ». None = appel
+    interne (reprise, boucle de surveillance, cascade de câblage)."""
     from .vmlocks import verrou_vmid
     from .database import db_set_desired_state
     from . import project_ports
+    from . import ops_journal
     with verrou_vmid(vmid, op="deploy"):
         # R1 des ports (décision du 31/10) : AVANT tout usage de `params` — chaque entrée liée à un
         # port lit le flux ACTUEL du port, quel que soit l'appelant et même hot_only_keys.
@@ -1861,6 +1903,9 @@ def deployer_script(vmid, type_script, params, script_path="/opt/script/main.py"
             # lancer, plutôt qu'un conteneur qui meurt en 4 s — cf. app/host_driver_gate.py.
             from . import host_driver_gate
             if host_driver_gate.hold_if_missing(vmid, type_script, params):
+                ops_journal.record_lifecycle("deploy", vmid, actor=actor, ok=True,
+                                             plugin_type=type_script,
+                                             detail="held: required host driver missing")
                 return True
         # Un déploiement ne crée PLUS d'emplacement. Un emplacement est une position de
         # production (« MULTIVIEW RÉGIE 1 »), donc une décision humaine ; le dériver
@@ -1868,9 +1913,17 @@ def deployer_script(vmid, type_script, params, script_path="/opt/script/main.py"
         # produisait un libellé — le hostname — qui est justement ce qu'un emplacement ne doit
         # pas être. Mesuré le 2026-08-30 : 282 emplacements semés, 8 servis, et 2 des survivants
         # jamais renommés. Ils se créent maintenant depuis Réglages → Ember+ → Emplacements.
-        return _deployer_script_locked(vmid, type_script, params, script_path=script_path,
-                                       version=version, script_content=script_content,
-                                       hot_only_keys=hot_only_keys)
+        _ok = False
+        try:
+            _ok = _deployer_script_locked(vmid, type_script, params, script_path=script_path,
+                                          version=version, script_content=script_content,
+                                          hot_only_keys=hot_only_keys)
+            return _ok
+        finally:
+            # `finally` : une sortie par exception est un déploiement raté, donc un fait à écrire.
+            ops_journal.record_lifecycle("deploy", vmid, actor=actor, ok=bool(_ok),
+                                         plugin_type=type_script,
+                                         detail="hot reconfigure only" if hot_only_keys else None)
 
 
 def _deployer_script_locked(vmid, type_script, params, script_path="/opt/script/main.py",
@@ -2736,6 +2789,19 @@ def manual_walls():
         return set()
 
 
+def pooling_modes():
+    """{instance_uuid: "proposed"|"auto"} — walls that may share zones with others (Murs tool,
+    decided 2026-12-04). Absent = « own », the default (compositor_fabric.POOLING_MODES)."""
+    import json as _json
+    from . import settings as _st
+    try:
+        v = _st.get("fabric_pooling") or {}
+        v = _json.loads(v) if isinstance(v, str) else v
+        return {str(u): m for u, m in (v or {}).items() if m in ("proposed", "auto")}
+    except (TypeError, ValueError, AttributeError):
+        return {}
+
+
 def _prestart_fabric(vmid, params):
     """Before a logical wall's script is rendered: if the node's calibration says it would
     saturate, plan the node with it and make its shards first, so it starts as an assembler
@@ -2885,8 +2951,9 @@ def _reconcile_fabric_node_impl(node_id, perime=None, regroup=False, prestart=No
         if _r.get("kind") in ("shard", "shared") and _ref and str(_ref).isdigit():
             _internal.add(int(_ref))
     # multiviews du nœud + leur own_latency (lecture :8080)
-    mvs, latency, budget_by_vmid, on_air, hold = {}, {}, {}, set(), set()
+    mvs, latency, budget_by_vmid, on_air, hold, pooling = {}, {}, {}, set(), set(), {}
     _manual = manual_walls()
+    _pooling = pooling_modes()
     _pre_vmid = prestart[0] if prestart else None
     for c in db_get_containers():
         if c.get("node_id") != node_id:
@@ -2904,6 +2971,7 @@ def _reconcile_fabric_node_impl(node_id, perime=None, regroup=False, prestart=No
             continue                                     # added below, with the params it starts on
         if str(c.get("instance_uuid") or "") in _manual:
             hold.add(vmid)
+        pooling[vmid] = _pooling.get(str(c.get("instance_uuid") or ""), "own")
         p = _fresh_stored_params(vmid, "multiview", p)   # R1 des ports : le mur logique, avant découpe
         mvs[vmid] = p
         # Intention de cadence PAR multiview (fps_target) → budget de trame propre ; sinon global.
@@ -2971,6 +3039,7 @@ def _reconcile_fabric_node_impl(node_id, perime=None, regroup=False, prestart=No
     if prestart:
         mvs[_pre_vmid] = prestart[1]
         latency[_pre_vmid] = prestart[2]
+        pooling[_pre_vmid] = _pooling.get(str((db_get_container(_pre_vmid) or {}).get("instance_uuid") or ""), "own")
         try:
             _ft = float(prestart[1].get("fps_target") or 0)
             if _ft > 0:
@@ -3204,6 +3273,7 @@ def _reconcile_fabric_node_impl(node_id, perime=None, regroup=False, prestart=No
                                 perime_fn=perime,
                                 script_fn=lambda v: v == _pre_vmid or rewrite_wall_script(v),
                                 frozen=on_air - {_pre_vmid}, regroup=regroup, in_place=in_place, hold=hold,
+                                pooling=pooling,
                                 # Sortie ÉCONOMIQUE du sharding : murs dont les shards cumulés
                                 # tiendraient dans le budget d'un monolithe, confirmé plusieurs
                                 # passages. Sans ça, shardé un jour = shardé toujours.

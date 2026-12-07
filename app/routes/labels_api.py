@@ -47,6 +47,23 @@ def source_labels_get():
     return jsonify(db_get_source_labels())
 
 
+@bp.route("/api/labels/stream", methods=["GET"])
+@require_login
+def source_labels_stream():
+    """/api/labels pushed (server-sent events): sent at once after a label write (it wakes the
+    topic through tally.invalider_libelles), re-read every 5 s for the writers that do not
+    (app/live_topics.py)."""
+    from flask import current_app
+    from .. import live_topics
+    app = current_app._get_current_object()
+
+    def compute():
+        with app.app_context():
+            return app.json.dumps(db_get_source_labels()).encode()
+
+    return live_topics.serve(live_topics.topic("labels", compute, 5.0))
+
+
 @bp.route("/api/labels/batch", methods=["POST"])
 @require_perm("settings.edit")
 def source_labels_batch():

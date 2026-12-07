@@ -42,6 +42,6 @@ def exiger(*chemins):
     """Sort en SUCCÈS avec un message si l'un des composants manque."""
     manquants = [c for c in chemins if not present(c)]
     if manquants:
-        print(f"  ⊘ ignoré — composant(s) absent(s) de cette copie : {', '.join(manquants)}")
-        print("     (installables depuis Réglages → Catalogue)")
+        print(f"SKIP(component): absent from this copy: {', '.join(manquants)} "
+              "(installable from Settings → Catalogue) - nothing checked")
         sys.exit(0)

@@ -182,6 +182,17 @@ def api_setup_gestures():
 def api_setup_complete():
     from .. import settings as st
     st.set("setup_completed", True)
+    # The guide opens with it: every gesture on the last screen is a link to another page, and
+    # nothing brought the operator back to the list once one was followed.
+    st.set("setup_guide_open", True)
+    return jsonify({"status": "ok"})
+
+@bp.route("/api/setup/guide/close", methods=["POST"])
+@require_perm("settings.edit")
+def api_setup_guide_close():
+    """Closed by a person, never automatically: an empty list may be an unmeasured one."""
+    from .. import settings as st
+    st.set("setup_guide_open", False)
     return jsonify({"status": "ok"})
 
 @bp.route("/login", methods=["GET", "POST"])

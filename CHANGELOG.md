@@ -5,6 +5,118 @@ Le contenu est rendu dynamiquement sur la page Aide.
 
 ---
 
+## Bobi.Studio 1.2 — 2026-12-07
+
+La 1.2 allège l'orchestrateur : les écrans reçoivent ce qui change au lieu de le redemander, la surveillance peut tourner dans son propre processus, et chaque boucle de fond prouve qu'elle tourne. Elle ajoute le câblage multiple, une page par nœud dans les Réglages et des adresses stables pour le contrôle externe.
+
+**L'orchestrateur en deux processus.**
+
+- En option, la surveillance tourne dans son propre processus, à côté du serveur web : un calcul lourd ne ralentit plus les pages.
+- Deux services systemd, installés et retirés ensemble ; `install.py --split-processes yes|no`. Une mise à jour garde le choix.
+- Par défaut, rien ne change : un seul processus.
+
+**Les écrans reçoivent ce qui change.**
+
+- Topologie, tally, libellés et résumé d'accueil sont poussés aux écrans, au lieu d'être redemandés par chacun toutes les 2 à 5 s.
+- Un sujet est calculé une fois pour tous les écrans, et envoyé seulement s'il a changé.
+- Un navigateur tient une seule connexion par sujet, quel que soit le nombre d'onglets.
+- Plusieurs requêtes périodiques qui calculaient ce que leur page ne lit pas sont retirées.
+
+**Témoin de vie des boucles.**
+
+- Chaque boucle de fond de l'orchestrateur publie un battement ; une boucle qui s'arrête lève une alerte, et une autre quand elle repart.
+- Avant, une boucle pouvait s'arrêter pour de bon sans que rien ne le dise.
+
+**Câblage multiple.**
+
+- Page Câbles : plusieurs sorties d'un coup, Ctrl-clic ou poussoir « Sélection multiple » pour l'iPad.
+- Un clic sur une entrée montre le plan : la sortie 1 sur cette entrée, les suivantes sur les entrées suivantes de la même carte. « Câbler N » l'envoie en une fois.
+- « Garder la sortie » câble une sortie vers plusieurs entrées ; « Garder la sélection » câble les mêmes sorties vers une autre carte.
+- Ce qui demande une confirmation (écart de format, source hors projet) est retenu, à câbler un par un.
+- La sortie en cours de câblage se voit nettement.
+
+**Réglages → Nœuds et matériel.**
+
+- Une vue d'ensemble : nœuds en ligne, conteneurs à l'antenne, PTP, cœurs dédiés, schéma du cluster et liste des points à corriger, chacun relié à l'onglet qui le corrige.
+- Une page par nœud, en onglets : vue d'ensemble, aptitude temps réel, configuration, accès distant, pilotes hôte, alertes.
+- L'accès distant (BMC) se saisit, se teste et s'efface après l'enrôlement ; le constructeur se choisit, Dell iDRAC ou HPe iLO.
+- Les cartes de signal sont classées par le rôle de leur interface : une ConnectX qui porte le rôle ST 2110 est une carte 2110.
+- Agent-nœud 0.32.10.
+
+**Onglets de réglages des plugins.**
+
+- Un plugin peut déclarer son onglet de réglages ; tous se rangent dans un nouveau groupe « Plugins », avec la liste des plugins installés.
+
+**Contrôle externe : des adresses stables.**
+
+- Un outil externe joint un conteneur par son identité d'instance ou par son numéro d'emplacement, au lieu de son numéro interne.
+- Le numéro d'un emplacement se choisit à la création ; un numéro supprimé n'est jamais redonné.
+- La fiche du conteneur donne ses adresses, à copier.
+
+**Journal d'exploitation.**
+
+- Créer, déployer, redémarrer, recréer et détruire un conteneur y sont inscrits, avec leur auteur.
+
+**Horloges et moteur 2110.**
+
+- Alerte quand l'heure d'un nœud 2110 s'écarte de plus de 1 ms de celle du contrôleur.
+- Sur un nœud 2110 en DPDK, le moteur évalue le meilleur maître PTP (en observation par défaut) et juge la qualité de son asservissement.
+- Un port ConnectX (pilote DPDK bifurqué) n'est plus lié à vfio-pci : il gardait sinon ni PTP ni IGMP.
+- Un nœud peut figer son image du moteur 2110 : une construction ou un retour arrière ne la change plus.
+- Les interruptions arrivées après le démarrage ne tombent plus sur les cœurs isolés.
+
+**Bus MXL : paquets audio plus courts.**
+
+- Réglages → MXL propose des paquets audio de 250 µs et 125 µs, à côté de 1 ms.
+
+**Murs de composition.**
+
+- Deux réglages par mur : découper quand il sature, et mutualiser le calcul avec d'autres murs (calcul propre, si proposé, automatiquement).
+- La page Murs et la fiche du conteneur disent ce que porte un mur découpé.
+- Le découpage préfère les rangées, plus rapides en mode tranche.
+
+**Mise en service.**
+
+- Après l'assistant, un bandeau « Mise en service » garde les étapes restantes à portée, mesurées à chaque ouverture, jusqu'à ce qu'un administrateur le ferme.
+- Quand aucun nœud ne peut accueillir un type de conteneur, le formulaire dit ce qui manque à chaque nœud, avec un lien vers le réglage qui le corrige.
+
+**Pilote Blackmagic sous noyau temps réel.**
+
+- Le défaut du pilote Desktop Video sous noyau temps réel n'est pas corrigé par Blackmagic, y compris dans la 16.6 sortie le 01/12.
+- Pilote hôte 1.7.0 : il pose lui-même un correctif non officiel, à chaque passage et après chaque installation ou mise à jour du pilote, puis recompile pour tous les noyaux. Versions 16.4a1, 16.5a1 et 16.6a3, sur amd64. Il ne demande un redémarrage que si le nœud tourne déjà en temps réel.
+- Le bouton « Noyau temps réel » accepte un nœud à carte DeckLink dont le pilote est corrigé ; sinon, il renvoie vers le pilote Blackmagic.
+- Essayé en sortie, en entrée et les deux ensemble, sans plantage. Plus aucun geste à la main sur un nœud géré.
+
+**Recette.**
+
+- Chaque élément porte un état de développement, à côté du verdict du testeur, qu'il ne change jamais.
+
+**Aussi corrigé.**
+
+- Les valeurs propres à un nœud (interfaces, VLAN, adresses, chemins, images) sont vérifiées avant de servir dans une commande ; une valeur qui n'est pas de son type est refusée.
+- Une adresse IP tenue par un conteneur d'un autre nœud n'est plus redonnée.
+- La connexion aux agents des conteneurs ne fait plus confiance qu'à l'autorité interne.
+- La palette de création ne voit plus tous les nœuds injoignables après une interrogation sans jeton.
+- Une image reconstruite sous la même version est bien republiée dans le registre.
+- Charger un média d'un nœud retiré ne fait plus échouer la copie ; la ferme de transcodage prend aussi sa source sur un nœud qui existe.
+- La bibliothèque des médias s'actualise d'elle-même : un nouveau bac ou un nouveau clip apparaît dans un Player.
+- Un réglage de multiview appliqué à chaud n'est plus perdu par un geste sur plusieurs fenêtres.
+- Un écrivain MXL resté un créneau en avance après un seul retard se recale sur la grille.
+- NMOS 0.4.7 : les sondes mDNS ne laissent plus de fils ouverts ; les sessions de réception attendues laissent les abonnements MXL de côté.
+
+**Images d'exécution.**
+
+- bobi-compute 0.88.0 : démon de réplication RDMA `bobi-rdmad`, audio en paquets, filtres du multiview en C.
+- bobi-media 0.28.3.
+
+**Publiés hors du cœur.**
+
+- Mixer 0.23.75 à 0.23.83 : plusieurs M/E, liens de bus et tables de substitution, keyer automatique selon la source, onglet Réglages plein écran, allumage automatique à conditions, bus Aux.
+- Multiview 0.116.39 à 0.116.51 : sortie entrelacée directe, réglage des fils de calcul, écran de démarrage et tissu dans son onglet de réglages.
+- 2110_io 0.108.9 à 0.108.12 : carte E810, changement de format d'une sortie sans couper les entrées, état PTP sous le nouveau moteur.
+- avsync 0.24.10 : vrai mode tranche.
+- Publiés le 07/12 : Player 0.41.36, Recorder 0.27.11, Transcoder 0.13.5, services Storage 1.0.2, RDMA 0.16.8 et Media Manager 0.6.2.
+
 ## Bobi.Studio 1.1 — 2026-11-28
 
 La 1.1 porte surtout sur la garantie des ressources et le temps réel. Un conteneur Dédié tient ses cœurs et le prouve par son témoin d'échéance ; l'orchestrateur lui donne sa priorité temps réel ; un nœud peut passer en noyau temps réel, le défaut d'un nouveau nœud. La version ajoute aussi les plans d'adressage multicast, un registre d'images interne et le rapport de problème.

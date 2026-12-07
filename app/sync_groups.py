@@ -1719,13 +1719,15 @@ _stop = threading.Event()
 
 
 def _loop():
+    from . import liveness
     while not _stop.is_set():
         try:
             ENGINE.tick()
+            liveness.beat("sync-groups")
         except Exception as e:
             ENGINE.errors += 1
             ENGINE.last_error = "%s: %s" % (type(e).__name__, e)
-            log.exception("sync groups: pass failed")
+            liveness.fail("sync-groups", log, e)        # traceback, at most one per minute
         ENGINE.wake.wait(TICK_S)
         ENGINE.wake.clear()
 
@@ -1736,12 +1738,16 @@ def start():
     if _thread is not None and _thread.is_alive():
         return
     _stop.clear()
+    from . import liveness
+    liveness.arm("sync-groups")
     _thread = threading.Thread(target=_loop, daemon=True, name="sync-groups")
     _thread.start()
     log.info("sync groups: engine started (tick %.2f s, witness poll %.1f s)", TICK_S, POLL_S)
 
 
 def stop():
+    from . import liveness
+    liveness.disarm("sync-groups")
     _stop.set()
 
 

@@ -345,6 +345,19 @@ def tally_state():
     return jsonify(get_tally_state())
 
 
+@bp.route("/api/tally/stream", methods=["GET"])
+@require_login
+def tally_stream():
+    """/api/tally/state pushed (server-sent events): sent at once when the cumulated state changes
+    (the tally signal wakes the topic), recomputed every 2 s as a safety net. One computation for
+    every open screen (app/live_topics.py)."""
+    import json as _json
+    from .. import live_topics
+    from ..tally import get_tally_state
+    return live_topics.serve(live_topics.topic(
+        "tally", lambda: _json.dumps(get_tally_state(), sort_keys=True).encode(), 2.0))
+
+
 @bp.route("/api/tally/sources", methods=["GET"])
 @require_login
 def tally_sources():

@@ -1,4 +1,4 @@
-/* Fiche d'un nœud (Réglages → Réseau → Vue d'ensemble) — cf. static/node_sheet.js.
+/* Fiche d'un nœud (Réglages → Nœuds) — cf. static/node_sheet.js.
  * Panneau à droite du schéma ; en dessous de 900 px (iPad en portrait) il devient un tiroir
  * plein-hauteur par-dessus la page, plutôt que de réduire le schéma à une colonne illisible. */
 
@@ -84,3 +84,95 @@
 .ns-dlg-result:empty { display: none; }
 .ns-dlg-btns { justify-content: flex-end; margin-top: var(--space-3); }
 .ns-dlg-btns .btn { min-height: 44px; padding: 0 18px; }
+
+/* ─── Page du nœud (Réglages → Nœuds, 2026-12-06) ─────────────────────────────────────────────
+ * La liste à gauche, la page à droite ; sous 900 px la liste passe au-dessus. La fiche n'est plus un
+ * tiroir : elle s'étale, et l'accès distant puis la configuration suivent dans la même colonne. */
+.nd-layout { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: flex-start; }
+.nd-index { flex: 1 1 240px; max-width: 300px; display: flex; flex-direction: column; gap: 6px; }
+.nd-page { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+@media (max-width: 900px) { .nd-index { max-width: none; } }
+.nd-item {
+    display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; min-height: 44px; box-sizing: border-box;
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px;
+    color: var(--text); text-decoration: none; text-align: left; font: inherit; cursor: pointer;
+}
+@media (hover: hover) { .nd-item:hover { border-color: var(--accent); } }
+.nd-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.nd-item[aria-current="page"] { border-color: var(--accent); background: var(--bg-selected, var(--bg-card)); }
+.nd-item-top { display: flex; align-items: center; gap: 8px; }
+.nd-item-top strong { color: var(--text-strong); }
+.nd-item-top .meta { margin-left: auto; }
+.nd-item-sub { font-size: 0.9em; color: var(--text-muted); }
+.nd-item-warn { color: var(--status-warning-fg); }
+.nd-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--status-stopped-fg); }
+.nd-dot.on { background: var(--status-running-fg); }
+.nd-box { background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; padding: var(--space-3); }
+.nd-box > h3 { margin: 0 0 var(--space-2); font-size: 0.78em; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); }
+
+.ns-sheet.ns-sheet--page { width: auto; position: static; max-height: none; overflow: visible; }
+@media (max-width: 900px) {
+    .ns-sheet.ns-sheet--page { position: static; width: auto; border-radius: 8px; box-shadow: none; z-index: auto; }
+}
+/* En-tête, puis onglets ; seul l'onglet courant est affiché (`ns-off`, posé par node_sheet.js). */
+.ns-sheet--page .ns-links { align-items: center; }
+.ns-links-gap { flex: 1 1 0; }
+.ns-tabs { margin: 0; padding: 0 var(--space-2); }     /* drawing: `.tabs-line` (base.css), like the Settings sub-menu */
+.ns-tab-n { font-style: normal; font-weight: 600; font-size: 0.78em; margin-left: 6px; padding: 1px 7px; border-radius: 9px;
+            background: var(--bg-hover); color: var(--text); }
+.ns-tab-n.warn { background: var(--status-warning-bg); color: var(--status-warning-fg); }
+.ns-tab-n.bad { background: var(--status-stopped-bg); color: var(--status-stopped-fg); }
+.ns-off { display: none !important; }
+.ns-sheet--page .ns-body { padding: var(--space-3); }
+/* Vue d'ensemble : des cartes de largeur bornée, alignées en haut — jamais étirées à l'écran. */
+.ns-panel--cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 380px)); gap: var(--space-3); align-items: start; }
+.ns-panel--cards > .ns-sec, .ns-panel--narrow > .ns-sec {
+    padding: var(--space-3); border: 1px solid var(--border-soft, var(--border)); border-radius: 8px; background: var(--bg);
+}
+.ns-panel--cards > .ns-sec:last-child, .ns-panel--narrow > .ns-sec:last-child { border-bottom: 1px solid var(--border-soft, var(--border)); }
+.ns-panel--narrow { max-width: 760px; }
+.ns-recent > div { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ns-recent > div + div { margin-top: 6px; }
+.ns-alerts > div + div { margin-top: 6px; }
+#noeud-bmc, #noeud-config, #noeud-retirer { scroll-margin-top: var(--space-3); }
+
+/* Accès distant (BMC) */
+.ns-bmc-vendor { width: 380px; max-width: 100%; margin: 6px 0 var(--space-3); }
+.ns-bmc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; max-width: 560px; }
+.ns-bmc-grid label { display: flex; flex-direction: column; gap: 4px; color: var(--text-muted); font-size: 0.93em; }
+.ns-bmc-grid input { min-height: 36px; box-sizing: border-box; width: 100%; }
+.ns-bmc-wide { grid-column: 1 / -1; }
+@media (max-width: 600px) { .ns-bmc-grid { grid-template-columns: minmax(0, 1fr); } }
+.ns-bmc-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: var(--space-3); max-width: 560px; }
+.ns-bmc-btns .btn { min-height: 40px; }
+.ns-bmc-clear { margin-left: auto; }
+.ns-bmc-result { margin: var(--space-2) 0 0; min-height: 1em; }
+.ns-bmc-result:empty { display: none; }
+
+/* Configuration en sections (2026-12-06) : une ligne d'état sert de menu, une section affichée. */
+.cfg { display: flex; flex-direction: column; gap: var(--space-3); }
+.cfg-top:empty { display: none !important; }
+.cfg-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+.cfg-tile { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; min-height: 44px; text-align: left; font: inherit; cursor: pointer;
+            background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; color: var(--text); }
+@media (hover: hover) { .cfg-tile:hover { border-color: var(--accent); } }
+.cfg-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cfg-tile.active { background: var(--bg-selected, var(--bg-hover)); border-color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
+.cfg-tile.active .cfg-tile-t { font-weight: 600; color: var(--text-strong); }
+.cfg-tile-t { display: flex; align-items: center; gap: 6px; }
+.cfg-tile-v { font-size: 0.86em; color: var(--text-muted); overflow-wrap: anywhere; }
+.cfg-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--text-muted); }
+.cfg-tile.is-ok .cfg-dot { background: var(--status-running-fg); }
+.cfg-tile.is-warn .cfg-dot { background: var(--status-warning-fg); }
+.cfg-tile.is-warn { border-color: color-mix(in srgb, var(--status-warning-fg) 45%, var(--border)); }
+.cfg-tile.is-warn .cfg-tile-v { color: var(--status-warning-fg); }
+.cfg-tile.is-bad .cfg-dot { background: var(--status-stopped-fg); }
+.cfg-tile.is-bad .cfg-tile-v { color: var(--status-stopped-fg); }
+.cfg-tile.is-na { opacity: 0.75; }
+.cfg-sec { padding: var(--space-3); background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; }
+.cfg-sec-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin-bottom: var(--space-2); }
+.cfg-sec-head h3 { margin: 0; font-size: 1em; color: var(--text-strong); }
+.cfg-rows { grid-template-columns: 200px minmax(0, 1fr); }
+.cfg-edit { margin-top: var(--space-2); padding: var(--space-2); background: var(--bg-input); border: 1px solid var(--border-soft); border-radius: 6px; }
+.cfg-remove { margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--border-soft); }
+.cfg.cfg-wiz .cfg-strip, .cfg.cfg-wiz .cfg-sec { display: none !important; }

@@ -488,6 +488,33 @@ faisait correctement.
 
 ---
 
+## Onglet de Réglages (`ui.settings_tab`)
+
+Quand les réglages d'un plugin valent pour tout le cluster, et non pour un seul conteneur, il
+leur donne son propre onglet dans Réglages. Ils ne restent plus dispersés dans des onglets qui
+ne portent pas son nom :
+
+```json
+"ui": { "settings_tab": "settings_tab.html" }
+```
+
+- L'onglet n'existe que si le plugin est **installé et activé**. Une instance sans lui n'a
+  pas d'onglet vide.
+- Le cœur gère l'onglet : son bouton, son panneau, sa place. Le fichier n'est que le
+  **contenu** du panneau. Tous les onglets de plugins sont dans le groupe « Plugins », à côté
+  d'« Installés ».
+- Le fichier est un gabarit Jinja, rendu **dans l'orchestrateur**, comme `hooks.py`. Il reçoit
+  les globales de la page (`_`, `has_perm`…), plus `plugin_type` et `splash_plugins`. S'il ne se
+  rend pas, son onglet disparaît et la page Réglages s'affiche quand même.
+- Les valeurs passent par `/api/settings` : les clés doivent donc être connues des réglages du
+  cœur. Les libellés suivent la règle i18n du plugin vue plus haut : `plugin.<type>.settings.*`.
+- L'orchestrateur lit le gabarit de la version **courante** du plugin.
+
+Exemple : `plugins/multiview/settings_tab.html` (écran de démarrage et tissu de composition).
+Garde : `tests/verif_onglet_reglages_plugin.py`.
+
+---
+
 ## Versions
 
 `meta.json` porte la version et le changelog. Pour publier :

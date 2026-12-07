@@ -13,7 +13,7 @@ de production broadcast (environnement PTP, multicast, NMOS).
 
 ## Grandes briques
 
-- **Contrôleur** : application Flask centrale (ce dépôt), DB SQLite, rôle control-plane
+- **Contrôleur** : application Flask centrale (ce dépôt), servie par Waitress et cheroot, DB SQLite, rôle control-plane
   uniquement — les nœuds exécutent les conteneurs. HA possible en paire actif/standby.
 - **Nœuds** : serveurs Debian enrôlés (agent-nœud HTTP, installeur dédié / PXE / iLO),
   NIC Intel E810 pour le plan média 2110 (MTL/DPDK, AF-XDP), PTP par nœud.

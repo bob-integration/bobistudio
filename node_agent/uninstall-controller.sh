@@ -219,6 +219,10 @@ fi
 # ─── 4. Service ───────────────────────────────────────────────────────────────
 if [ -f "/etc/systemd/system/$SERVICE.service" ] || systemctl is-active "$SERVICE" >/dev/null 2>&1; then
   log "$(T "Arrêt de l'orchestrateur…" "Stopping the orchestrator…")"
+  # Split orchestrator (app/process_split.py): the monitoring process goes first.
+  systemctl disable --now "$SERVICE-monitor" >/dev/null 2>&1 || true
+  rm -f "/etc/systemd/system/$SERVICE-monitor.service" \
+        "/etc/systemd/system/$SERVICE.service.d/process-split.conf"
   systemctl disable --now "$SERVICE" >/dev/null 2>&1 || true
   rm -f "/etc/systemd/system/$SERVICE.service"
   systemctl daemon-reload >/dev/null 2>&1 || true

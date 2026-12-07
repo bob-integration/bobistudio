@@ -164,7 +164,17 @@ def _annotate(out, vmid, node=None, scope=None):
     for a in out:
         # La LIGNE d'un média vaut sa version par défaut : copie locale, nœuds, copies, écriture en cours.
         dv = a.get("default_version") or "original"
-        copies = [c for c in a.pop("copies", []) if c.get("version", "original") == dv]
+        allc = a.pop("copies", [])
+        # Per version: on this container's node (`local_versions`) and the nodes holding it — a player
+        # offers to copy the version at its output's format rather than read another one (2026-12-06).
+        live = [c for c in allc if c["state"] == "present" and c["node_id"] and not c.get("share_id")]
+        a["local_versions"] = sorted({c.get("version", "original") for c in live
+                                      if node is not None and mr.local_path([c], node, prefix) is not None})
+        vn = {}
+        for c in live:
+            vn.setdefault(c.get("version", "original"), set()).add(names.get(c["node_id"], "#%s" % c["node_id"]))
+        a["version_nodes"] = {k: sorted(v) for k, v in vn.items()}
+        copies = [c for c in allc if c.get("version", "original") == dv]
         nodes = [c for c in copies if c["state"] == "present" and c["node_id"]]
         a["local_path"] = mr.local_path(nodes, node, prefix) if node is not None else None
         a["available_nodes"] = sorted({names.get(c["node_id"], "#%s" % c["node_id"]) for c in nodes})

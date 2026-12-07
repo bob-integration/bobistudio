@@ -54,6 +54,7 @@ GARDE (hors ligne, aucun réseau) :
 """
 import json
 import os
+import re
 import ssl
 import sys
 import urllib.error
@@ -149,8 +150,119 @@ OUTILS = {
                        "libmtl, pas par ptp4l — les deux ne se lisent pas au même endroit.",
         "schema": _SANS_PARAM,
     },
+    "journal_exploitation": {
+        "chemin": "/api/ops-journal",
+        "description": "Qui a fait quoi : les opérations enregistrées avec leur AUTEUR (humain, "
+                       "macro, surface, déclencheur, ou « automatique » nommé). Couvre le cycle "
+                       "de vie des conteneurs (création, déploiement, redémarrage, recréation, "
+                       "destruction), les réglages de plugin et les événements. À lire AVANT de "
+                       "demander à quiconque s'il a touché à quelque chose — la réponse y est, "
+                       "datée. Filtrer par `vmid` pour l'histoire d'un conteneur, par `actor` "
+                       "pour celle d'un opérateur, `category=lifecycle` pour les seuls gestes "
+                       "de cycle de vie.",
+        "schema": {
+            "type": "object",
+            "properties": {
+                "vmid": {"type": "integer", "description": "n'garder que ce conteneur"},
+                "instance_uuid": {"type": "string", "description": "identité d'INSTANCE, qui "
+                                                                   "survit à une recréation"},
+                "actor": {"type": "string", "description": "nom de l'auteur (login, macro…)"},
+                "actor_kind": {"type": "string", "description": "user | macro | trigger | "
+                                                                "surface | plugin | public | auto"},
+                "category": {"type": "string", "description": "catégorie (vocabulaire fermé ; "
+                                                              "`lifecycle` pour les gestes de "
+                                                              "cycle de vie)"},
+                "since": {"type": "string", "description": "borne basse (horodatage)"},
+                "until": {"type": "string", "description": "borne haute (horodatage)"},
+                "q": {"type": "string", "description": "recherche plein texte"},
+                "before_id": {"type": "integer", "description": "pagination : lignes plus "
+                                                                "anciennes que cet id"},
+                "limit": {"type": "integer", "description": "nombre de lignes (défaut 300, "
+                                                            "plafond 5000)"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    "journaux_conteneur": {
+        # ★ Le vmid est dans le CHEMIN, pas dans la query — d'où `chemin_args`. Cf. le commentaire
+        # de `Orchestrateur.get` sur ce que la surface déclarée garantit encore.
+        "chemin": "/api/containers/{vmid}/logs",
+        "chemin_args": ("vmid",),
+        "description": "Le journal DURABLE d'un conteneur, servi par `journalctl` sur l'hôte du "
+                       "nœud — il survit donc à la recréation du conteneur, contrairement à "
+                       "`docker logs`. C'est ici qu'on lit la cause d'un plantage, d'une boucle "
+                       "de redémarrage ou d'un format refusé. Le champ `source` vaut `journald` "
+                       "(durable) ou `docker` (repli : conteneur pas encore migré, ses lignes "
+                       "disparaîtront à la prochaine recréation). ⚠ Demande la permission "
+                       "`containers.deploy` sur le compte du jeton, à la différence des autres "
+                       "outils d'ici.",
+        "schema": {
+            "type": "object",
+            "properties": {
+                "vmid": {"type": "integer", "description": "le conteneur (obligatoire)"},
+                "lines": {"type": "integer", "description": "nombre de lignes (plafond 2000)"},
+                "since": {"type": "string", "description": "format journalctl : « -2h », "
+                                                           "« today », « 2026-07-25 10:00:00 »"},
+                "until": {"type": "string", "description": "idem, borne haute"},
+                "priority": {"type": "string", "description": "0-7, « err » = stderr du "
+                                                              "conteneur, « 3..4 » pour une plage"},
+                "grep": {"type": "string", "description": "motif, insensible à la casse"},
+                "boot": {"type": "string", "description": "index négatif ou boot-id ; `-1` = "
+                                                          "boot précédent du NŒUD"},
+            },
+            "required": ["vmid"],
+            "additionalProperties": False,
+        },
+    },
+    "export_journaux": {
+        "chemin": "/api/journaux/export",
+        "description": "Un journal entier en CSV : `source` = `alertes`, `ptp` ou `sonde`. Sert "
+                       "à compter et à corréler sur une longue période, là où les outils "
+                       "ci-dessus rendent une fenêtre. ⚠ Compter des LIGNES d'alerte ne mesure "
+                       "pas un taux : l'anti-rebond et le regroupement en déposent une pour "
+                       "plusieurs occurrences. Refusé à un compte restreint à un projet — un "
+                       "export sort du produit.",
+        "schema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "alertes | ptp | sonde "
+                                                            "(défaut alertes)"},
+                "q": {"type": "string", "description": "recherche plein texte"},
+                "niveau": {"type": "string", "description": "alertes : info | warning | error"},
+                "vmid": {"type": "integer", "description": "alertes, sonde"},
+                "node_id": {"type": "integer", "description": "alertes, ptp"},
+                "network_id": {"type": "integer", "description": "ptp"},
+                "kind": {"type": "string", "description": "alertes (vocabulaire fermé), sonde"},
+                "flow": {"type": "string", "description": "sonde"},
+                "severite": {"type": "string", "description": "sonde"},
+                "limit": {"type": "integer", "description": "nombre de lignes"},
+                "sep": {"type": "string", "description": "séparateur CSV : « ; » (défaut) ou « , »"},
+            },
+            "additionalProperties": False,
+        },
+    },
 }
 
+
+
+def _gabarits():
+    """Les chemins à trou de `OUTILS`, compilés — trou = chiffres SEULEMENT.
+
+    Pourquoi un gabarit et pas une concaténation libre : la garde du transport est une propriété
+    du code, pas une discipline (cf. l'en-tête). Si le trou acceptait n'importe quoi, un appelant
+    pourrait viser `/api/containers/1/logs/../../deploy` et la surface ne voudrait plus rien dire.
+    """
+    out = []
+    for o in OUTILS.values():
+        if "{" not in o["chemin"]:
+            continue
+        motif = "".join(r"[0-9]+" if m.startswith("{") else re.escape(m)
+                        for m in re.split(r"(\{[a-z_]+\})", o["chemin"]))
+        out.append(re.compile("^" + motif + "$"))
+    return out
+
+
+_GABARITS = _gabarits()
 
 # ─── Transport ───────────────────────────────────────────────────────────────
 
@@ -168,9 +280,11 @@ class Orchestrateur:
         """GET sur un chemin de `OUTILS`. SEUL transport du fichier.
 
         Le chemin est confronté à la surface déclarée : même si un appelant futur calculait un
-        chemin, il ne pourrait pas atteindre une route d'écriture."""
-        permis = {o["chemin"] for o in OUTILS.values()}
-        if chemin not in permis:
+        chemin, il ne pourrait pas atteindre une route d'écriture. Un chemin À TROU
+        (`/api/containers/{vmid}/logs`) est accepté par son GABARIT, dont le trou ne reçoit que
+        des chiffres — un chemin fabriqué par concaténation ne passe donc pas davantage."""
+        permis = {o["chemin"] for o in OUTILS.values() if "{" not in o["chemin"]}
+        if chemin not in permis and not any(g.match(chemin) for g in _GABARITS):
             raise RuntimeError("chemin %r hors de la surface déclarée" % chemin)
         if not JETON:
             raise RuntimeError(
@@ -230,8 +344,19 @@ def _appel(orch, params):
         return {"content": [{"type": "text", "text": "outil inconnu : %r" % nom}],
                 "isError": True}
     args = {k: v for k, v in ((params or {}).get("arguments") or {}).items() if v is not None}
+    chemin = o["chemin"]
+    # Les arguments déclarés dans `chemin_args` vont dans le CHEMIN, pas dans la query string.
+    for nom_arg in o.get("chemin_args", ()):
+        valeur = args.pop(nom_arg, None)
+        try:
+            valeur = int(valeur)
+        except (TypeError, ValueError):
+            return {"content": [{"type": "text",
+                                 "text": "%s : paramètre %r requis, entier" % (nom, nom_arg)}],
+                    "isError": True}
+        chemin = chemin.replace("{%s}" % nom_arg, str(valeur))
     try:
-        data = orch.get(o["chemin"], args or None)
+        data = orch.get(chemin, args or None)
     except Exception as e:
         # L'échec revient comme RÉSULTAT en erreur, pas comme erreur JSON-RPC : l'agent doit
         # pouvoir lire la cause et enchaîner, pas voir sa requête rejetée par le protocole.

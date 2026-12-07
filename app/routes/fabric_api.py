@@ -38,10 +38,11 @@ def api_fabric_walls():
     """Every wall of the cluster (logical multiviews, never a fabric node), what computes each of
     its cells, its level, cadence, deadlines and « if it saturates » setting, plus the proposals.
     Read only: registry, metric caches, last witness blocks — no call to a container."""
-    from .. import compositor_fabric as _cf, deadlines, metrics
+    from .. import compositor_fabric as _cf, core_pool, deadlines, metrics
+    from ..container_settings import member_facts
     from ..cpu_weight import for_container
     from ..database import db_fabric_all, db_get_containers, db_get_nodes, db_role_for_instance, get_db
-    from ..deploy import manual_walls, _DELAI_JUGEMENT_S
+    from ..deploy import manual_walls, pooling_modes, _DELAI_JUGEMENT_S
     conts = {c["vmid"]: c for c in db_get_containers()}
     nodes = {n["id"]: n.get("name") or str(n["id"]) for n in db_get_nodes()}
     with get_db() as db:
@@ -50,7 +51,14 @@ def api_fabric_walls():
     by_shm = {r.get("shm"): r for r in rows if r.get("kind") in ("shard", "shared")}
     internal = {int(r["ref"]) for r in by_shm.values() if str(r.get("ref") or "").isdigit()}
     manual = manual_walls()
+    pooling = pooling_modes()
     now = datetime.now()
+    allocs = {}
+
+    def _allocs(nid):
+        if nid is not None and nid not in allocs:
+            allocs[nid] = core_pool.allocations_by_vmid(nid)
+        return allocs.get(nid)
 
     def _witness(vmid):
         b = deadlines.state(vmid)
@@ -86,9 +94,12 @@ def api_fabric_walls():
                     parents = sorted(int(x) for x in json.loads(r.get("parents") or "[]"))
                 except (TypeError, ValueError):
                     parents = []
-                shards.append({"vmid": ref, "kind": r.get("kind"), "parents": parents,
-                               "level": (for_container(sc, "multiview") or {}).get("niveau") if sc else None,
-                               "status": sc.get("status"), "deadline": _witness(ref)})
+                facts = member_facts(sc, _allocs(sc.get("node_id"))) if sc else {}
+                shards.append(dict(facts, vmid=ref, kind=r.get("kind"), parents=parents,
+                                   tile={"x": tiles[-1]["x"], "y": tiles[-1]["y"],
+                                         "w": tiles[-1]["w"], "h": tiles[-1]["h"]},
+                                   level=(for_container(sc, "multiview") or {}).get("niveau") if sc else None,
+                                   status=sc.get("status"), deadline=_witness(ref)))
         for cell in cells:
             cell["by"] = _owner(cell, tiles) if tiles else vmid
         role = db_role_for_instance(c.get("instance_uuid")) if c.get("instance_uuid") else None
@@ -107,6 +118,9 @@ def api_fabric_walls():
             "fps": metrics.fps_precis_cache.get(vmid) or c.get("fps"), "fps_target": p.get("fps") or None,
             "deadline": _witness(vmid), "on_air": age is None or age >= _DELAI_JUGEMENT_S,
             "saturation": "manual" if str(c.get("instance_uuid") or "") in manual else "auto",
+            "pooling": pooling.get(str(c.get("instance_uuid") or ""), _cf.DEFAULT_POOLING),
+            "status_cause": c.get("status_cause") or "",
+            "assembler": member_facts(c, _allocs(c.get("node_id"))),
             "out_w": int(p.get("out_width") or 0), "out_h": int(p.get("out_height") or 0),
             "cells": cells, "shards": shards})
     props = {str(k): dict(v, node=nodes.get(k)) for k, v in _cf.proposals().items()}
@@ -127,6 +141,28 @@ def api_fabric_wall_saturation(vmid):
     m = manual_walls()
     (m.add if mode == "manual" else m.discard)(str(c["instance_uuid"]))
     _st.set("fabric_manual_walls", sorted(m))
+    return jsonify({"ok": True, "mode": mode})
+
+
+@bp.route("/api/fabric/walls/<int:vmid>/pooling", methods=["POST"])
+@require_perm("containers.deploy")
+def api_fabric_wall_pooling(vmid):
+    """Pooling of a wall (decided 2026-12-04): own (default) | proposed | auto — may it read a
+    zone computed once for several walls? Applied at the next fabric pass; a wall on air is still
+    never re-cut without validation unless « auto »."""
+    from .. import compositor_fabric as _cf, settings as _st
+    from ..database import db_get_container
+    from ..deploy import pooling_modes
+    mode = (request.get_json(silent=True) or {}).get("mode")
+    c = db_get_container(vmid)
+    if mode not in _cf.POOLING_MODES or not c or not c.get("instance_uuid"):
+        return jsonify({"error": "mode: " + "|".join(_cf.POOLING_MODES)}), 400
+    m = pooling_modes()
+    if mode == _cf.DEFAULT_POOLING:
+        m.pop(str(c["instance_uuid"]), None)
+    else:
+        m[str(c["instance_uuid"])] = mode
+    _st.set("fabric_pooling", m)
     return jsonify({"ok": True, "mode": mode})
 
 

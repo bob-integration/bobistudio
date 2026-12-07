@@ -469,7 +469,7 @@
 <p>L'orchestrateur a quitté le modèle Proxmox/LXC : il est aujourd'hui <strong>full-Docker</strong> et pensé pour un <strong>cluster de nœuds</strong>. Cet article résume l'architecture actuelle.</p>
 
 <h2>Nœuds &amp; agent de nœud</h2>
-<p>Un <strong>nœud</strong> est un hôte Docker. Il est piloté par un <strong>agent de nœud</strong> (daemon HTTP, port 9100, authentifié par jeton) qui gère le cycle de vie des conteneurs, la préparation hôte (Ethernet/SR-IOV/PTP/MTL, CPU) et le <em>build</em> d'images. Conséquence : <strong>aucun accès SSH root</strong> n'est requis depuis le contrôleur. Un nœud vierge s'enrôle depuis <strong>Réglages → Nœuds & Matériel → Déploiement</strong>.</p>
+<p>Un <strong>nœud</strong> est un hôte Docker. Il est piloté par un <strong>agent de nœud</strong> (daemon HTTP, port 9100, authentifié par jeton) qui gère le cycle de vie des conteneurs, la préparation hôte (Ethernet/SR-IOV/PTP/MTL, CPU) et le <em>build</em> d'images. Conséquence : <strong>aucun accès SSH root</strong> n'est requis depuis le contrôleur. Un nœud vierge s'enrôle depuis <strong>Réglages → Nœuds &amp; Matériel → Déploiement → Ajouter un nœud</strong> ; une fois enrôlé, il se gère dans l'onglet <strong>Nœuds</strong> (ci-dessous).</p>
 
 <h2>Identités NMOS de niveau cluster</h2>
 <p>Les senders/receivers IS-04/05 vivent dans un <strong>registre de cluster</strong> (un Device unique), avec UUID/SDP/multicast/refclk <strong>persistés</strong>. Un recreate ou un restore de projet ne casse donc plus les abonnements des contrôleurs externes. Les flux d'un conteneur se <em>bindent</em> sur ces ressources (rebinding possible dans Réglages → NMOS) ; une ressource non servie reste exposée <strong>inactive</strong>.</p>
@@ -477,11 +477,43 @@
 <h2>Réseau cluster</h2>
 <p>Trois plans : <strong>management</strong>, <strong>conteneurs</strong> et <strong>ST 2110</strong>. La topologie est réglable (<em>Simple</em> = management + conteneurs sur un réseau ; <em>Séparé</em> = réseau conteneurs privé dédié). En multi-nœuds (ou mode séparé), l'<strong>allocation d'IP est centralisée</strong> (une IP stable par conteneur). Les flux 2110 sans adresse imposée tirent un groupe d'un <strong>pool multicast cluster-unique</strong>.</p>
 
-<h2>Réglages par-nœud</h2>
-<p>La préparation matérielle (Ethernet, SR-IOV, PTP, MTL, CPU) est <strong>par-nœud</strong> : un sélecteur de nœud coiffe les onglets <em>Réseau hôte</em>, <em>CPU</em> et <em>Déploiement → Local</em>. Le moniteur PTP échantillonne chaque nœud.</p>
+<h2>Vue d'ensemble des nœuds</h2>
+<p><strong>Réglages → Nœuds &amp; Matériel → Vue d'ensemble</strong>, le premier onglet du groupe : avant d'entrer dans Nœuds, Réseau ou CPU, une ligne de chiffres (nœuds en ligne, conteneurs et ceux à l'antenne, PTP des nœuds 2110, cœurs dédiés), le schéma du cluster et une liste <strong>À régler</strong>.</p>
+<ul>
+<li><strong>Le schéma</strong> montre l'orchestrateur, le bus de contrôle, chaque nœud et les switchs RDMA. Sur une installation <em>tout-en-un</em>, la boîte de l'orchestrateur dit sur quel nœud il tourne, et la carte de ce nœud le dit aussi.</li>
+<li><strong>Chaque nœud</strong> résume sa charge, ses conteneurs, son aptitude temps réel, son PTP s'il porte le 2110, son BMC, et ses <strong>cartes de signal</strong> avec leur modèle : cartes SDI (DeckLink, AJA) et carte du moteur 2110 (Intel E810). Le modèle d'une DeckLink n'est connu qu'une fois Desktop Video installé ; avant, la carte s'affiche « Blackmagic · pilote absent ». Un agent antérieur à 0.32.10 ne relève pas les cartes : la ligne le dit, sans prétendre qu'il n'y en a aucune.</li>
+<li><strong>À régler</strong> ne liste que ce qui demande un geste, le plus grave d'abord : nœud qui ne répond pas, BMC non renseigné (un « aucun BMC » déclaré n'y figure pas), images absentes, configuration à finaliser, PTP non verrouillé, aptitude jamais mesurée, agent à mettre à jour, serveur en attente d'enrôlement. Chaque point mène à l'onglet où il se règle.</li>
+</ul>
+<p>Le détail réseau — interfaces, adresses, réseaux 2110 rouge et bleu — reste dans <em>Réseau → Vue d'ensemble</em>.</p>
+
+<h2>La page d'un nœud</h2>
+<p><strong>Réglages → Nœuds &amp; Matériel → Nœuds</strong> : la liste des nœuds enrôlés à gauche, la page du nœud choisi à droite. La liste signale ce qui manque — nœud hors ligne, configuration à finaliser, BMC non renseigné. Un clic sur un nœud du schéma de <em>Réseau → Vue d'ensemble</em> mène aussi ici.</p>
+<p>L'en-tête de la page porte l'état du nœud, les liens vers son Monitoring et ses interfaces réseau, et les boutons <strong>Redémarrer…</strong> et <strong>Arrêter…</strong>. Ces deux gestes passent par une confirmation qui montre ce qui sera coupé, l'antenne d'abord ; l'arrêt exige de taper le nom du nœud. Viennent ensuite des onglets :</p>
+<ul>
+<li><strong>Vue d'ensemble</strong> — machine, disponibilité, charge, conteneurs, images, dernières alertes.</li>
+<li><strong>Aptitude temps réel</strong> — le relevé du noyau, des fréquences et des interruptions, et le bouton <em>Mesurer</em>. Sous chaque problème, la consigne et, quand un écran le règle, un lien qui y mène : le pilote du noyau temps réel ou des interruptions gérées, la section Cœurs, la préparation de l'hôte (nœud 2110), la console du BMC pour un réglage du BIOS (ou « Renseigner le BMC » s'il ne l'est pas), le Monitoring du nœud pour la bande mémoire. Le seuil du temps réel (<code>sched_rt_runtime_us</code>) ne se règle encore d'aucun écran.</li>
+<li><strong>Configuration</strong> — une ligne d'état sert de menu : <em>Pilotes &amp; noyau</em>, <em>Réseau des conteneurs</em>, <em>Images &amp; Docker</em>, <em>Cœurs</em>, <em>Capacités</em>, <em>Carte ST 2110 &amp; PTP</em>, <em>Agent &amp; retrait</em>. Chaque case porte une pastille (vert en place, jaune à régler, rouge bloquant, gris non concerné) et un résumé ; une seule section s'affiche à la fois, d'abord la première qui a quelque chose à faire. Les valeurs se lisent en clair et se modifient par le bouton <strong>Modifier</strong> de leur section. La section ouverte est dans l'adresse (<code>#noeuds/&lt;n°&gt;/config/coeurs</code>). Un nœud à finaliser s'ouvre sur l'<strong>assistant guidé</strong>, sauf si l'adresse demande une section. <strong>Retirer le nœud</strong> est dans <em>Agent &amp; retrait</em>.</li>
+<li><strong>Accès distant</strong> — le BMC de la machine (ci-dessous).</li>
+<li><strong>Pilotes hôte</strong> — l'état de chaque pilote installé sur la machine. Ceux d'une carte (DeckLink, NVIDIA) n'apparaissent que si le nœud déclare la capacité correspondante (<code>decklink</code>, <code>gpu</code>) ; le noyau temps réel et les interruptions des contrôleurs disque concernent tous les nœuds. Un pilote qui n'est pas en place porte un lien <strong>Régler →</strong>, qui ouvre sa boîte dans l'onglet Configuration.</li>
+<li><strong>Alertes</strong> du nœud.</li>
+</ul>
+<p>Un onglet peut porter un compteur : <em>Accès distant</em> « ! » quand le BMC n'est pas renseigné, <em>Pilotes hôte</em> le nombre de pilotes mesurés pas en place, <em>Alertes</em> le nombre d'avertissements et d'erreurs des dernières 24 heures.</p>
+<p>L'onglet ouvert figure dans l'adresse (<code>#noeuds/&lt;n°&gt;/config</code>, par exemple) : un rechargement ou un lien partagé rouvre le même onglet. Passer d'un nœud à un autre garde l'onglet, ce qui permet de comparer deux configurations. La configuration et l'aptitude ne sont lues sur le nœud qu'à l'ouverture de leur onglet.</p>
+<p>Les interfaces réseau restent dans <em>Réseau → Interfaces nœuds</em>, la préparation CPU dans <em>CPU</em> : ces onglets portent un sélecteur de nœud. La <strong>reprise automatique au redémarrage d'un nœud</strong>, réglage commun à tous les nœuds, est repliée sous la page.</p>
+
+<h2>Accès distant (BMC)</h2>
+<p>Le BMC (iLO chez HPE, iDRAC chez Dell) est la carte d'administration hors bande du serveur. Il sert à rallumer un nœud qu'on a arrêté, à ouvrir sa console, et à installer un nœud vierge sans clé USB. Sans BMC, un nœud arrêté ne se rallume qu'en allant à la machine : c'est pourquoi un BMC non renseigné est signalé.</p>
+<ul>
+<li><strong>Constructeur</strong> — <em>Dell iDRAC</em> ou <em>HPe iLO</em>. Le choix compte : les deux n'exposent pas leurs fonctions aux mêmes adresses Redfish.</li>
+<li><strong>Adresse, utilisateur, mot de passe.</strong> Le mot de passe n'est jamais réaffiché ; laisser le champ vide garde celui qui est enregistré.</li>
+<li><strong>Tester la connexion</strong> enregistre d'abord ce qui est saisi, puis interroge le BMC. <strong>Console</strong> ouvre l'interface du BMC dans une fenêtre à part : elle refuse de s'afficher à l'intérieur de la page.</li>
+<li><strong>Aucun BMC</strong> — à choisir quand la machine n'en a pas (poste de travail, serveur d'entrée de gamme). L'avertissement disparaît de la liste et de la page ; les identifiants éventuels sont oubliés.</li>
+<li><strong>Effacer</strong> oublie le BMC enregistré, ou la déclaration « aucun BMC » : le nœud redevient « non renseigné » et l'avertissement revient.</li>
+</ul>
+<p>Le même BMC sert à l'enrôlement : dans <em>Déploiement → Ajouter un nœud</em>, le mode <strong>BMC (iLO / iDRAC)</strong> monte l'image d'installation et démarre le serveur dessus.</p>
 
 <h2>Pilotes matériels de l'hôte (DeckLink, NVIDIA)</h2>
-<p>Certaines cartes exigent un pilote <strong>installé sur la machine</strong>, pas dans le conteneur : un conteneur ne charge pas de module noyau. C'est le cas du <strong>Desktop Video</strong> de Blackmagic (cartes DeckLink) et du pilote <strong>NVIDIA</strong>. Ces pilotes sont posés par l'<strong>agent du nœud</strong>, depuis <strong>Réglages → Nœuds &amp; Matériel → Déploiement → Nœuds</strong>.</p>
+<p>Certaines cartes exigent un pilote <strong>installé sur la machine</strong>, pas dans le conteneur : un conteneur ne charge pas de module noyau. C'est le cas du <strong>Desktop Video</strong> de Blackmagic (cartes DeckLink) et du pilote <strong>NVIDIA</strong>. Ces pilotes sont posés par l'<strong>agent du nœud</strong>, depuis <strong>Réglages → Nœuds &amp; Matériel → Nœuds</strong>.</p>
 <p><strong>Commencez par déclarer la carte sur le nœud</strong> : sur sa fiche, ligne <em>Capacités</em>, bouton <strong>＋ Ajouter</strong> → <code>decklink</code> (ou <code>gpu</code>). La ligne du pilote n'apparaît qu'ensuite — un cluster de dix nœuds dont un seul porte une carte n'affiche pas dix boutons inutiles. Cette déclaration ne touche à rien sur la machine : elle dit simplement « il y a une carte ici », et c'est ce qui ouvre la boîte du pilote, qui montre l'état, accepte l'archive et lance l'installation hors ligne. On déclare donc la carte <strong>à la main</strong>, sans rien détecter : tant que le pilote manque, il n'y a rien à détecter — c'est précisément le problème qu'on cherche à résoudre.</p>
 <p><strong>L'installation se fait hors ligne, par dépôt du fichier</strong>, parce qu'un nœud n'a pas forcément d'accès sortant. On télécharge donc l'archive depuis un poste de travail, puis on la dépose dans la boîte du pilote. Côté Blackmagic (<em>blackmagicdesign.com → Support → Capture and Playback</em>), un formulaire d'enregistrement du produit s'ouvre : le lien <strong>« Télécharger uniquement »</strong>, en bas à gauche, suffit — ni compte ni contrat à accepter. Côté NVIDIA, c'est <strong>le même geste</strong> : la boîte du pilote NVIDIA accepte l'installeur <code>NVIDIA-Linux-x86_64-&lt;version&gt;.run</code>, et c'est ce qui permet d'installer le pilote sur un nœud coupé d'Internet — le dépôt apt de NVIDIA n'étant utilisé que lorsqu'il est joignable.</p>
 <p>L'installation demande ensuite un <strong>redémarrage</strong> du nœud pour charger les modules du noyau. Un micrologiciel de carte périmé demande, lui, un <strong>arrêt complet</strong> : une carte ne charge son nouveau micrologiciel qu'après avoir perdu l'alimentation.</p>
@@ -1010,7 +1042,7 @@
 <li>Réglages → Réseau → Vue d'ensemble — choisir le <strong>nœud</strong>, puis régler la PF E810 en rôle <code>media2110</code></li>
 <li>Lui donner une <strong>IP média</strong> (CIDR) ; pour le 2022-7, appairer une seconde PF en red/blue</li>
 <li>Activer le PTP sur la/les NIC <code>media2110</code> (Réglages → Réseau → PTP / Vue d'ensemble)</li>
-<li>Déployer le moteur <code>2110_io</code> sur le nœud (Réglages → Déploiement → Nœuds → io2110) : l'IP média est posée sur la PF, le moteur tourne en <code>--network host</code> / AF-XDP</li>
+<li>Déployer le moteur <code>2110_io</code> sur le nœud (Réglages → Nœuds → Configuration → io2110) : l'IP média est posée sur la PF, le moteur tourne en <code>--network host</code> / AF-XDP</li>
 </ol>
 </template>
 
@@ -1136,6 +1168,36 @@ recorder) à droite ; les traitements s'intercalent au milieu.</li>
 <li>Recâbler une entrée se fait <strong>à chaud, sans coupure ni redéploiement</strong> tant que
 la nouvelle source a la même résolution (cf. <em>Changement de source à chaud</em>).</li>
 </ul>
+
+<h2>Câbler plusieurs signaux d'un coup</h2>
+<p>Pour envoyer plusieurs sorties sur des entrées qui se suivent (huit caméras sur les tuiles 1 à 8
+d'un multiview, des sources sur les entrées d'un mélangeur)&nbsp;:</p>
+<ol>
+<li>Choisir les sorties <strong>dans l'ordre voulu</strong>&nbsp;: <kbd>Ctrl</kbd>-clic (<kbd>⌘</kbd>
+sur Mac), ou le bouton <strong>Sélection multiple</strong> de la barre puis de simples clics —
+c'est la manière de faire sur iPad. Chaque sortie reçoit son numéro&nbsp;; un nouveau clic la retire.
+Une sélection ne mélange pas vidéo, audio et données.</li>
+<li>Cliquer la <strong>première entrée</strong> visée. Rien n'est encore câblé&nbsp;: les entrées
+choisies s'affichent avec leur numéro. La sortie 1 va sur l'entrée cliquée, la 2 sur l'entrée
+suivante de même essence <strong>de la même carte</strong>, et ainsi de suite&nbsp;; les emplacements
+vides d'un multiview sont sautés. Cliquer une autre entrée déplace le départ.</li>
+<li><strong>Câbler N</strong> applique le tout. Un message dit combien de câbles sont posés,
+lesquels sont retenus et lesquels ont échoué.</li>
+</ol>
+<p>Le bandeau prévient quand la carte n'a pas assez d'entrées à partir de là&nbsp;: les sorties en
+trop ne sont pas câblées.</p>
+<div class="wiki-note"><strong>Retenu ne veut pas dire refusé.</strong> Chaque câble passe par les
+mêmes contrôles qu'un câble posé seul — droits, frontière du projet, format des sorties 2110. Un
+câble qui demanderait une décision n'est <strong>jamais</strong> posé d'office&nbsp;: écart de
+format (marqué en orange dans l'aperçu), sortie 2110 dont le changement figerait la carte, source
+hors du projet. Il est retenu et nommé dans le message&nbsp;; on le câble ensuite <strong>seul</strong>,
+et la fenêtre habituelle propose l'issue (convertisseur UDC, alignement, confirmation).</div>
+
+<h2>Une sortie vers plusieurs entrées</h2>
+<p>Garder <kbd>Ctrl</kbd> (<kbd>⌘</kbd>) enfoncé en cliquant l'entrée&nbsp;: la sortie reste en main
+pour le câble suivant. Sur iPad, le bouton <strong>Garder la sortie</strong> du bandeau fait de même
+jusqu'à <em>Annuler</em> ou <kbd>Échap</kbd>. La sortie n'est reprise qu'après un câble posé, jamais
+par-dessus une fenêtre de confirmation.</p>
 
 <h2>Voyant de signal</h2>
 <p>Chaque port, en entrée comme en sortie, porte une <strong>pastille</strong> qui dit si un signal
@@ -1745,13 +1807,17 @@ anneau vidéo (8 trames) ........... 25 Mo par flux
 <table>
 <tr><th>Réglage</th><th>Paquet à 48 kHz</th></tr>
 <tr><td>1 ms</td><td>48 échantillons</td></tr>
+<tr><td>250 µs</td><td>12 échantillons</td></tr>
+<tr><td>125 µs</td><td>6 échantillons</td></tr>
 </table>
+<p>Un paquet plus petit réduit la latence, mais multiplie les écritures sur le bus : à 125 µs, un flux reçoit 8 000 écritures par seconde.</p>
+<p>Chaque conteneur <strong>annonce</strong> dans la description de son flux la taille de paquet qu'il écrit vraiment. Le moteur 2110 s'en sert pour régler son retard de lecture : taille annoncée + 1 ms.</p>
 <h2>Pourquoi ça compte</h2>
 <p>Un conteneur ne peut pas traiter un échantillon avant que le paquet qui le contient soit écrit. La taille des paquets s'ajoute donc à la latence de chaque étape audio de la chaîne : pour une chaîne de quelques millisecondes, c'est un poste qui compte.</p>
 <h2>Ce qu'il ne faut pas confondre</h2>
 <ul>
 <li><strong>Le ptime ST 2110-30</strong> (Réglages → Audio) : la taille des paquets sur le <em>réseau</em>. C'est un autre réglage : le moteur 2110 fait le lien entre les deux.</li>
-<li><strong>Le bloc d'une console son</strong> (taille de bloc et marge, dans la console) : son propre rythme de calcul. La console découpe ce qu'elle publie selon la taille réglée ici.</li>
+<li><strong>Le bloc d'une console son</strong> (taille de bloc et marge, dans la console) : son propre rythme de calcul. La console écrit par paquets de la taille réglée ici quand son bloc en est un multiple, sinon par blocs entiers (16 échantillons en faible latence), et annonce ce qu'elle écrit vraiment.</li>
 </ul>
 <p>Un changement s'applique à chaque conteneur à son prochain déploiement.</p>
 </template>
@@ -2097,9 +2163,18 @@ installation, pas un état de la flotte.</p>
 <p>La section <strong>Vérification automatique</strong> fait regarder à l'orchestrateur, de lui-même, si une nouvelle version est publiée. Elle est <strong>activée par défaut</strong> : une fois par jour, pour Bobi.Studio seul, avec une alerte et un bandeau. L'installeur et l'assistant de premier démarrage le disent, et l'assistant permet de l'éteindre d'emblée.</p>
 <ul>
 <li><strong>Fréquence</strong> : toutes les 6 ou 12 heures, une fois par jour ou par semaine. <strong>Surveiller</strong> : Bobi.Studio seul, ou aussi les plugins et services installés.</li>
-<li><strong>Prévenir par</strong>, à combiner : une <strong>alerte</strong> (journal, et canaux du service Alertes : mail, syslog, SNMP…), un <strong>bandeau</strong> en haut de page, une <strong>fenêtre</strong> à l'ouverture. Chaque version n'est annoncée qu'une fois par alerte.</li>
+<li><strong>Heure du contrôle</strong>, et <strong>jour</strong> quand la fréquence est hebdomadaire. C'est l'heure locale du contrôleur. Une fréquence plus courte qu'une journée part de cette heure : toutes les 6 heures à partir de 4 h donne 4, 10, 16 et 22 h. Un contrôle manqué — contrôleur éteint à l'heure dite — est rattrapé au démarrage suivant, pas reporté au lendemain.</li>
+<li><strong>Prévenir par</strong>, à combiner : une <strong>alerte</strong> (journal, et canaux du service Alertes : mail, syslog, SNMP…), un <strong>bandeau</strong> en haut de page, une <strong>fenêtre</strong> à l'ouverture, et <strong>un e-mail</strong>. Chaque version n'est annoncée qu'une fois.</li>
+<li><strong>L'e-mail est par compte</strong> : chaque administrateur s'abonne pour lui, à l'adresse de son compte (Réglages → Utilisateurs) et dans sa langue. Il ne part que lorsqu'une version jamais signalée apparaît — jamais pour dire que tout va bien. Un échec d'envoi est dit sur place, et le message repart au contrôle suivant.</li>
 <li>Le bandeau et la fenêtre ne s'affichent qu'aux <strong>administrateurs</strong>, ceux qui peuvent installer. « Ignorer cette version » les fait taire pour vous jusqu'à la version suivante.</li>
-<li><strong>Vérifier maintenant</strong> lance un passage tout de suite, et la ligne d'état dit quand a eu lieu le dernier et ce qu'il a trouvé.</li>
+<li><strong>Vérifier maintenant</strong> lance un passage tout de suite, et la ligne d'état dit quand a eu lieu le dernier, quand aura lieu le prochain, et ce qu'il a trouvé.</li>
+</ul>
+<h2>Le serveur d'envoi</h2>
+<p><strong>Un seul serveur pour tout le produit</strong>, réglé dans <strong>Réglages → Système → E-mail</strong> : serveur, port, sécurité (aucune, STARTTLS, SSL/TLS), authentification, expéditeur et délai d'attente. Le service Alertes et la vérification des mises à jour s'en servent tous les deux. Bobi.Studio n'envoie que ce qu'on lui demande d'envoyer — il ne relève aucune boîte et ne reçoit rien.</p>
+<ul>
+<li><strong>Envoyer un essai</strong> est le seul moyen de distinguer des réglages plausibles d'un serveur qui accepte vraiment nos messages.</li>
+<li>Une installation qui avait configuré le serveur dans Réglages → Alertes avant la 1.1 continue d'envoyer sans rien resaisir : ces champs-là sont lus en repli, et l'onglet Alertes affiche le serveur réellement utilisé.</li>
+<li>Le mot de passe est stocké en base, donc protégé par les droits fichier de l'hôte et le chiffrement disque, pas par l'application. Il ne ressort jamais par l'interface : on n'y lit que s'il est posé.</li>
 </ul>
 <p>La vérification ne fait que <strong>lire</strong> la liste des versions publiées sur GitHub : elle n'envoie rien sur votre installation, et <strong>n'installe jamais rien</strong> — sur une installation d'antenne, le moment d'une mise à jour se choisit. Si l'interrupteur <strong>Consulter les publications en ligne</strong> est coupé, aucune vérification n'a lieu, quel que soit ce réglage.</p>
 <h2>Enregistrer l'installation</h2>
@@ -2205,7 +2280,7 @@ installation, pas un état de la flotte.</p>
 
 <h2>Après un redémarrage de nœud</h2>
 
-<p>Les conteneurs sont relancés par Docker au démarrage, mais leur matériel TLS vit en mémoire volatile et disparaît avec le redémarrage : leur agent repart alors sans certificat, et l'orchestrateur — qui parle en TLS mutuel — ne les joint plus, alors que Docker les annonce « running ». La réparation est automatique si <strong>l'auto-recovery est activé pour le nœud</strong> (Réglages → <em>Nœuds &amp; Matériel</em>) ; sinon la panne est seulement <em>signalée</em>, et il faut recréer les conteneurs concernés à la main.</p>
+<p>Les conteneurs sont relancés par Docker au démarrage, mais leur matériel TLS vit en mémoire volatile et disparaît avec le redémarrage : leur agent repart alors sans certificat, et l'orchestrateur — qui parle en TLS mutuel — ne les joint plus, alors que Docker les annonce « running ». La réparation est automatique si <strong>l'auto-recovery est activé pour le nœud</strong> (Réglages → <em>Nœuds &amp; Matériel → Nœuds</em>, bloc replié sous la page) ; sinon la panne est seulement <em>signalée</em>, et il faut recréer les conteneurs concernés à la main.</p>
 
 <div class="wiki-note">C'est un réglage à activer consciemment, et il est <strong>désactivé par défaut</strong>. Sur une installation qui redémarre, c'est la différence entre « les conteneurs reviennent » et « les conteneurs reviennent injoignables ».</div>
 </template>
@@ -2388,6 +2463,73 @@ chemin, ou quand la réconciliation crée des liens d'elle-même.</p>
 <p>En mode web <code>tls</code>, visez l'écoute HTTPS et indiquez la CA interne : <code>BOBI_URL=https://&lt;contrôleur&gt;:443</code> et <code>BOBI_CA=/chemin/vers/ca.crt</code>. Le serveur ne suit <strong>jamais</strong> une redirection : sur le port 5000 d'un orchestrateur en tls, il s'arrête en nommant l'adresse HTTPS à viser, plutôt que de renvoyer le jeton une seconde fois.</p>
 </template>
 
+<template id="wiki-art-pilotage-externe">
+<p>Un outil extérieur (contrôleur de régie, pupitre logiciel, automate) pilote un conteneur de Bobi.Studio comme le fait l'interface : il envoie des <strong>ordres</strong> en HTTP et reçoit l'<strong>état</strong> par un flux poussé, sans le demander.</p>
+
+<h2>1. Un jeton</h2>
+<p>L'outil s'authentifie par un <strong>jeton d'API</strong> (article <em>Sécurité et accès</em>), dans l'en-tête <code>Authorization: Bearer bobi_…</code>. Il agit avec les droits du compte du jeton :</p>
+<ul>
+<li>lire l'état : un compte en lecture suffit ;</li>
+<li>envoyer des ordres : il faut le droit d'opérer les plugins ;</li>
+<li>un compte rattaché à des projets ne voit que les conteneurs de ses projets.</li>
+</ul>
+
+<h2>2. L'adresse : le conteneur ou sa fonction</h2>
+<p>Le numéro interne d'un conteneur (vmid) change quand on le recrée : un outil ne doit pas le garder. Il a le choix entre deux adresses, qui disent deux choses différentes. Les deux se lisent et se copient dans le panneau <strong>Réglages du conteneur</strong>, bloc <strong>Pilotage externe</strong>.</p>
+<table>
+<tr><th>Adresse</th><th>Désigne</th><th>Survit à</th></tr>
+<tr><td><code>/api/instances/&lt;identifiant&gt;/plugin/…</code></td><td><strong>ce conteneur</strong> — identifiant long attribué à sa création, rien à créer</td><td>« Recréer », et la relance de son projet</td></tr>
+<tr><td><code>/api/roles/&lt;numéro&gt;/plugin/…</code></td><td><strong>une fonction</strong> (« MÉLANGEUR RÉGIE 1 ») : un emplacement</td><td>tout cela, plus le <strong>remplacement</strong> du conteneur par un autre</td></tr>
+</table>
+<p>Pour un essai ou un outil simple, l'adresse du conteneur suffit. Pour une position de production durable, créez un <strong>emplacement</strong> : depuis le bloc <em>Pilotage externe</em> du conteneur, ou dans <strong>Réglages → Protocoles &amp; Pupitres → Emplacements</strong>. Le même numéro sert à Ember+.</p>
+<ul>
+<li><strong>Le numéro</strong> est choisi (par exemple 10 à 19 pour la régie 1) ou, laissé vide, le suivant automatiquement. Il n'est <strong>jamais réattribué</strong> : un emplacement supprimé laisse un trou, car un pupitre a pu être réglé dessus.</li>
+<li><strong>Remplacer un conteneur</strong> : dans le bloc <em>Pilotage externe</em> du nouveau, « Reprendre l'emplacement de… ». Les outils qui visent ce numéro pilotent le nouveau conteneur, sans rien changer chez eux.</li>
+<li>L'emplacement est résolu à <strong>chaque</strong> requête. <code>GET /api/roles</code> liste les emplacements, leur conteneur et s'ils sont en ligne.</li>
+</ul>
+
+<h2>3. Envoyer un ordre</h2>
+<pre>POST /api/roles/&lt;numéro&gt;/plugin/&lt;ordre&gt;        (ou /api/instances/&lt;identifiant&gt;/plugin/&lt;ordre&gt;)
+Authorization: Bearer bobi_…
+Content-Type: application/json
+
+{ … }</pre>
+<p>Exemple, mettre la troisième entrée en preview du mélangeur de l'emplacement 12 (ses entrées se comptent à partir de 0) :</p>
+<pre>curl -X POST -H "Authorization: Bearer $JETON" -H "Content-Type: application/json" \
+     -d '{"input": 2}' https://&lt;contrôleur&gt;/api/roles/12/plugin/pvw</pre>
+<p>Les ordres possibles sont ceux du plugin (son aide les liste) ; un ordre qu'il ne déclare pas est refusé (403). Les mêmes règles que dans l'interface s'appliquent : frontière du projet, journal d'exploitation.</p>
+
+<h2>4. Recevoir l'état, sans le demander</h2>
+<pre>GET /api/roles/&lt;numéro&gt;/plugin/events             (ou /api/instances/&lt;identifiant&gt;/plugin/events)
+Authorization: Bearer bobi_…</pre>
+<p>C'est un flux <strong>SSE</strong> (<code>text/event-stream</code>), pour les plugins qui le publient (le mélangeur, aujourd'hui) :</p>
+<ul>
+<li>chaque ligne <code>data:</code> porte l'<strong>état complet</strong>, le même document que <code>GET …/plugin/state</code>, et <strong>remplace</strong> le précédent — rien à recoller ;</li>
+<li>il part à chaque changement, d'où qu'il vienne (interface, autre pupitre, macro) ; pendant une transition, dix fois par seconde ;</li>
+<li>sans changement, une ligne <code>: ka</code> chaque seconde. <strong>Trois secondes de silence = liaison perdue</strong> : se reconnecter ;</li>
+<li>un flux ouvert suit le conteneur qu'il a trouvé. Quand un emplacement passe à un autre conteneur, c'est la reconnexion qui trouve le nouveau.</li>
+</ul>
+<p>Le modèle à suivre : les ordres en <code>POST</code>, l'état <strong>uniquement</strong> par le flux. Ne pas interroger <code>/state</code> en boucle : l'état affiché par l'outil est alors celui que le conteneur a vraiment pris. Abonner dix outils ne coûte rien de plus au conteneur — l'orchestrateur ne tient qu'un abonnement par conteneur et le redistribue.</p>
+
+<h2>Autres flux poussés</h2>
+<table>
+<tr><th>Flux</th><th>Contenu</th></tr>
+<tr><td><code>GET /api/tally/stream</code></td><td>Tally (rouge / vert) de toutes les sources</td></tr>
+<tr><td><code>GET /api/labels/stream</code></td><td>Libellés des sources</td></tr>
+<tr><td><code>GET /api/topology/stream</code></td><td>Câblage</td></tr>
+</table>
+<p>Même principe : document complet à chaque changement. Ces flux se ferment d'eux-mêmes au bout de 10 minutes, pour revérifier les droits : se reconnecter.</p>
+
+<h2>Réponses à connaître</h2>
+<table>
+<tr><th>Code</th><th>Ce que ça veut dire</th></tr>
+<tr><td>401</td><td>Jeton absent, révoqué ou faux.</td></tr>
+<tr><td>403</td><td>Droit manquant, conteneur hors des projets du compte, ou ordre que le plugin ne déclare pas.</td></tr>
+<tr><td>404 <code>unknown_role</code> / <code>unknown_instance</code></td><td>Aucun emplacement de ce numéro / aucun conteneur de cet identifiant (détruit, ou remplacé : passer par un emplacement).</td></tr>
+<tr><td>503 <code>role_offline</code></td><td>L'emplacement existe mais aucun conteneur ne le tient : garder l'adresse et réessayer.</td></tr>
+</table>
+</template>
+
 <template id="wiki-art-haute-dispo">
 <p class="meta">Contenu chargé depuis <code>HA.md</code> — <span class="wiki-doc-mtime" data-doc="ha">…</span></p>
 <div class="wiki-doc-content" data-doc="ha">Chargement…</div>
@@ -2457,6 +2599,7 @@ const CORE_ARTICLES = [
   { id: 'reseau-conteneurs',    title: 'Réseau des conteneurs (site / interne)', cat: 'network' },
   { id: 'multicast-plans',       title: 'Plans d\'adressage multicast', cat: 'network' },
   { id: 'securite-acces',       title: 'Sécurité et accès (mode web, jetons, MCP)', cat: 'admin' },
+  { id: 'pilotage-externe',     title: 'Piloter depuis un outil externe (API)', cat: 'admin' },
   { id: 'haute-dispo',          title: 'Haute disponibilité (paire de contrôleurs)', cat: 'admin' },
   { id: 'agent-noeud',          title: 'Agent-nœud (contrat et sécurité)', cat: 'admin' },
   { id: 'rapport-probleme',     title: 'Nous envoyer un rapport de problème', cat: 'debug' },

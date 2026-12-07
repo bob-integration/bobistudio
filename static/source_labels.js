@@ -338,11 +338,15 @@
                   .catch(function () { return {}; }));
     }
     return Promise.all(jobs).then(function (res) {
-      _state = res[0] || {};
       if (res.length > 1) { _maps = res[1] || {}; _sync(); }
-      var sig = JSON.stringify([_state, _level]);
-      if (sig !== _sig) { _sig = sig; _emit(); }   // n'émettre que sur changement RÉEL
+      _onState(res[0]);
     });
+  }
+
+  function _onState(state) {
+    _state = state || {};
+    var sig = JSON.stringify([_state, _level]);
+    if (sig !== _sig) { _sig = sig; _emit(); }   // n'émettre que sur changement RÉEL
   }
 
   function _periode() {
@@ -352,8 +356,8 @@
   function _relancer() {
     // Le rythme d'un MXLPoll est figé à sa création : pour en changer, on le
     // reconstruit. Appelé au seul changement de visibilité, jamais sur le
-    // chemin chaud.
-    if (!_timer) return;
+    // chemin chaud. Not for the live stream: MXLLive closes and reopens it itself.
+    if (!_timer || _timer.setUrl) return;
     _timer.stop();
     _timer = window.MXLPoll(refresh, _periode());
   }
@@ -361,8 +365,14 @@
   function start() {
     _subs++;
     if (_timer) return;
-    // Poll SANS RECOUVREMENT (window.MXLPoll, cf. layout.html) : ce module est chargé sur TOUTES
-    // les pages, donc son rythme se paie partout. MXLPoll lance lui-même la 1re passe.
+    // The state is PUSHED (window.MXLLive, cf. layout.html): sent at once when a lamp changes,
+    // one computation on the server for every screen. The mapping is read once here; the poll
+    // SANS RECOUVREMENT (MXLPoll) only runs while the stream is not open.
+    if (window.MXLLive) {
+      if (_maps === null) refresh();
+      _timer = window.MXLLive('/api/tally/stream', _onState, refresh, _periode());
+      return;
+    }
     _timer = window.MXLPoll(refresh, _periode());
     if (!_visLie) {
       // Un seul écouteur pour la vie de la page : start/stop s'enchaînent

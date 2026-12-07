@@ -20,6 +20,7 @@ from app.containers import redemarrer_container
 from app.metrics import rafraichir_metrics
 from app.deploy import rewire_on_restart
 from app import backup
+from app import liveness
 from app.routes import bp
 
 from app import logsetup
@@ -550,6 +551,7 @@ def _pyramide_reconcile_periodique():
 def surveillance():
     while True:
         _t0 = time.monotonic()
+        _tick_ok = True     # liveness: the beat is withheld when the tick could not do its work
         # db_get_containers() sous garde : une seule OperationalError (DB busy) hors try
         # tuait le thread pour toujours (plus de surveillance/métriques/backup, sans alerte).
         try:
@@ -557,6 +559,7 @@ def surveillance():
         except Exception as e:
             log.error(f"Erreur surveillance (lecture containers): {e}")
             containers = []
+            _tick_ok = False
         # Inventaire docker PAR NŒUD, en parallèle (audit B5) : un appel agent par nœud
         # remplace un `docker inspect` par conteneur — un nœud lent n'aveugle plus la boucle.
         from app import fleet_status
@@ -565,6 +568,7 @@ def surveillance():
         except Exception as e:
             log.error(f"Erreur inventaire flotte: {e}")
             _states, _unreach, _sans_agent = {}, set(), set()
+            _tick_ok = False
         # NŒUD TOMBÉ : `_unreach` était calculé à chaque tour et JETÉ — il ne servait qu'à
         # empêcher les transitions de conteneurs. Rien n'écrivait jamais `nodes.status="down"`
         # (la seule fonction qui le fait, node_driver.refresh, n'a aucun appelant), donc rien
@@ -611,6 +615,7 @@ def surveillance():
         # + orphelins (bobi-* inconnus de la DB). Nœuds injoignables exclus (pas de faux positifs).
         try:
             fleet_status.reconcile(_states, _unreach)
+            liveness.beat("surveillance.fleet-reconcile")
         except Exception as e:
             log.error(f"Erreur réconciliation flotte: {e}")
         # Alertes pyramide (gaspillage / sous-couverture) — lit les caches fraîchement rafraîchis.
@@ -623,6 +628,7 @@ def surveillance():
         try:
             from app import membw
             membw.sample_all()
+            liveness.beat("surveillance.membw")
         except Exception as e:
             log.error(f"Erreur mesure bande passante mémoire: {e}")
         # Télémétrie GPU par nœud (NVIDIA : util/VRAM + échange PCIe RAM↔GPU, throttlé ~5 s) —
@@ -630,6 +636,7 @@ def surveillance():
         try:
             from app import gpu
             gpu.sample_all()
+            liveness.beat("surveillance.gpu")
         except Exception as e:
             log.error(f"Erreur télémétrie GPU: {e}")
         # Santé matérielle des nœuds + contrôleur (CPU/RAM/disque/versions, throttlé ~5 s) —
@@ -637,6 +644,7 @@ def surveillance():
         try:
             from app import node_health
             node_health.sample_all()
+            liveness.beat("surveillance.node-health")
         except Exception as e:
             log.error(f"Erreur santé nœuds: {e}")
         # Horloges du cluster : relevé throttlé (~20 s) qui alimente l'historique de la page
@@ -646,6 +654,7 @@ def surveillance():
         try:
             from app import clocks
             clocks.etat()
+            liveness.beat("surveillance.clocks")
         except Exception as e:
             log.error(f"Erreur horloges: {e}")
         # Réconciliation du pinning MOTEUR : le cpuset réellement posé (docker inspect) fait foi et
@@ -693,6 +702,7 @@ def surveillance():
         try:
             from app import cpu_pressure
             cpu_pressure.sample_all()
+            liveness.beat("surveillance.cpu-pressure")
         except Exception as e:
             log.error(f"Erreur pression CPU (PSI): {e}")
         # Épisodes de cadence : purge des conteneurs disparus (auto-throttlée à 5 min côté metrics).
@@ -712,6 +722,7 @@ def surveillance():
         try:
             from app import probe_monitor
             probe_monitor.sample_all()
+            liveness.beat("surveillance.probe-monitor")
         except Exception as e:
             log.error(f"Erreur sonde 2110 (monitoring): {e}")
         # Occupation des JOURNAUX (throttlé 5 min) : place disque restante, et surtout écart entre
@@ -749,6 +760,7 @@ def surveillance():
         # Sauvegarde quotidienne de la DB (vérif quasi gratuite ; ne tourne qu'1×/jour).
         try:
             backup.maybe_daily_backup()
+            liveness.beat("surveillance.backup-check")
         except Exception as e:
             log.error(f"Erreur backup quotidien: {e}")
         # Auto-trigger du tissu de composition (gated par réglage `fabric_auto` ; throttlé ~30 s).
@@ -762,7 +774,15 @@ def surveillance():
                     threading.Thread(target=reconcile_fabric_node, args=(_n["id"],), daemon=True).start()
         except Exception as e:
             log.error(f"Erreur auto-trigger fabric: {e}")
-        _watchdog_tick(time.monotonic() - _t0)
+        # `_watchdog_tick` writes an alert: a locked base raised here, OUTSIDE any try, and ended
+        # this thread for good — no supervision, no metrics, no backup, and no word about it.
+        try:
+            _watchdog_tick(time.monotonic() - _t0)
+            if _tick_ok:
+                liveness.beat("surveillance")    # after the work, never before
+        except Exception as e:
+            liveness.fail("surveillance", log, e)
+        liveness.watch_watchdog()                # mutual watch: never raises
         time.sleep(CHECK_INTERVAL)
 
 def _start_emberplus():
@@ -1043,6 +1063,19 @@ if __name__ == "__main__":
             log.warning("mTLS : certificat du contrôleur ré-émis (marqueur de rôle / IP virtuelle)")
     except Exception as e:
         log.error("mTLS : mise à jour du certificat du contrôleur impossible : %s", e)
+    # Liveness of the background loops (app/liveness.py): the role decides which loops are
+    # EXPECTED, and the watchdog runs in both roles. Started before the loops it watches.
+    liveness.set_role("active" if _ha.is_active() else "standby")
+    liveness.start_watchdog()
+    # Split orchestrator (app/monitor_process.py): with BOBI_PROCESS_ROLE=web, the monitoring
+    # loops run in the monitor process and must not start here as well.
+    from app import live_state as _live_state
+    _monitor_here = _live_state.role() != "web"
+    if not _monitor_here:
+        # Pokes raised by the monitor process (configuration writes, tally signals) reach the
+        # live topics, which run here.
+        from app import live_topics as _live_topics
+        _live_state.start_poke_listener(_live_topics.poke)
     if _ha.is_active():
         # mTLS : la CA interne est auto-initialisée au 1er boot du contrôleur ACTIF (install neuve).
         # Idempotent (no-op si déjà présente). Le standby ne génère PAS de CA (il reçoit celle de
@@ -1056,7 +1089,8 @@ if __name__ == "__main__":
                             _ca.paths()["ca_cert"])
         except Exception as e:
             log.error(f"mTLS: auto-init CA échouée : {e}")
-        threading.Thread(target=surveillance, daemon=True).start()
+        if _monitor_here:
+            threading.Thread(target=surveillance, daemon=True).start()
         # Échéance des certificats du plan de contrôle : alertes à J-30, J-10, puis en continu
         # à partir de J-5 (cf. app/cert_expiry.py). Sans elle, la flotte s'arrêtait sans prévenir.
         try:
@@ -1163,17 +1197,20 @@ if __name__ == "__main__":
         # en exploitation casse l'invariant « source = format annoncé par le slot » → alerte, puis
         # insertion automatique d'un UDC (swap de source : zéro commit, zéro stop de port).
         from app import tx_format_watch as _txfw
-        _txfw.start()
+        if _monitor_here:
+            _txfw.start()
         # Relais du relevé 2110 du moteur vers les scopes qui mesurent une source 2110. Le
         # scope ne peut PAS aller le chercher : macvlan ne joint pas son propre hôte, seul
         # l'orchestrateur voit les deux côtés (cf. app/scope_2110.py).
         from app import scope_2110 as _sc2110
-        _sc2110.start()
+        if _monitor_here:
+            _sc2110.start()
         # Câbles posés en PRÉ-CÂBLAGE (source pas encore en service : l'écart de format n'était
         # qu'une prédiction sur un format DÉCLARÉ) : tranche sur le format RÉEL dès que le flux
         # apparaît. Sans cette repasse, tolérer le pré-câblage serait un échec silencieux.
         from app import wire_format_watch as _wfw
-        _wfw.start()
+        if _monitor_here:
+            _wfw.start()
         # Partages réseau (SMB/NFS) : montés sur l'orchestrateur et sur les nœuds `media`, accès
         # par dossier. Contrôleur ACTIF seul : deux réconciliateurs se disputeraient les montages.
         try:
@@ -1191,12 +1228,13 @@ if __name__ == "__main__":
         _start_sap()
         _start_snmp()
         _start_triggers()
-        from app import ptp as _ptp
-        _ptp.start_sampler()
-        from app import node_health as _node_health
-        _node_health.load_persisted()   # recharge les agrégats 24 h (sparklines survivent au restart)
-        from app import cpu_pressure as _psi
-        _psi.load_persisted()           # idem pour la pression CPU (PSI)
+        if _monitor_here:
+            from app import ptp as _ptp
+            _ptp.start_sampler()
+            from app import node_health as _node_health
+            _node_health.load_persisted()   # recharge les agrégats 24 h (sparklines survivent au restart)
+            from app import cpu_pressure as _psi
+            _psi.load_persisted()           # idem pour la pression CPU (PSI)
         # Contrôle de syntaxe du JS embarqué dans les gabarits. Un seul bloc <script> invalide met
         # HORS SERVICE toutes les fonctions de sa page côté navigateur — vécu : deux backticks dans
         # un commentaire HTML, à l'intérieur d'un littéral de gabarit, et la page Réglages entière

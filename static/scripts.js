@@ -528,20 +528,78 @@ const _CC_NO_CAP_ATTN = {media: 'containers.create.load.attn_no_media',
 
 // <option> du sélecteur de nœud. Full-Docker : tout container se crée SUR un nœud — plus de tête
 // « — LXC (par défaut) — », qui laissait choisir « aucun nœud » pour finir sur un refus serveur.
+// Why node `n` cannot take the chosen type, or null. ONE rule for the greyed <option>, the step-2
+// notice and « Add to list ». A node is refused only when the image the type REALLY needs is
+// missing (kind = mtl|compute|media|webrtc, cf. plugins.image_kind; `n.images[kind]` comes from
+// /api/nodes) or when it lacks the capability the server demands (plugins.required_capability).
+function _ccNodeBlock(n) {
+    const kind = (_curType && _curType.imageKind) || 'compute';
+    const cap = _ccCapMissing(n);
+    if (cap) return { why: 'cap', cap };
+    const st = (n.images || {})[kind];
+    const missing = st ? st.present === false : (n.image_ok === false && kind === 'mtl');
+    if (!missing) return null;
+    if (st && st.unknown) return { why: 'unreachable' };
+    return { why: 'image', kind, tag: (st && st.tag) || '' };
+}
+
 function _ccNodeOptionsHtml() {
     if (!_ccNodes.length) return `<option value="">${window.t('containers.create.no_node')}</option>`;
-    // On ne grise un nœud QUE si l'image RÉELLEMENT requise par le type choisi y manque
-    // (kind = mtl|compute|media|webrtc, cf. plugins.image_kind). `n.images[kind].present` vient de
-    // /api/nodes. Un mixer/player/multiview ne dépend PAS de bobi-mtl : plus de faux « image absente ».
-    const kind = (_curType && _curType.imageKind) || 'compute';
     return _ccNodes.map(n => {
-        const st = (n.images || {})[kind];
-        const noCap = _ccCapMissing(n);
-        const missing = !!noCap || (st ? st.present === false : (n.image_ok === false && kind === 'mtl'));
-        const why = noCap ? window.t(_CC_NO_CAP_SUFFIX[noCap] || 'js.node_image_missing')
-                          : window.t('js.node_image_missing');
-        return `<option value="${n.id}"${missing ? ' disabled' : ''}>${escapeHtml(n.name)} · ${escapeHtml(n.host)}${missing ? escapeHtml(why) : ''}</option>`;
+        const b = _ccNodeBlock(n);
+        let why = '';
+        if (b && b.why === 'cap') why = _CC_NO_CAP_SUFFIX[b.cap] ? window.t(_CC_NO_CAP_SUFFIX[b.cap])
+            : window.t('js.node_no_cap').replace('{cap}', b.cap);
+        else if (b && b.why === 'unreachable') why = window.t('js.node_unreachable');
+        else if (b) why = window.t('js.node_image_missing');
+        return `<option value="${n.id}"${b ? ' disabled' : ''}>${escapeHtml(n.name)} · ${escapeHtml(n.host)}${escapeHtml(why)}</option>`;
     }).join('');
+}
+
+// ─── « Nothing can take this type » ─────────────────────────────────────────────────────────
+// When EVERY node is refused, the <select> stays empty and « Add to list » used to answer only
+// « a Docker node is required » — read as a bug, typically right after an install (no node
+// enrolled yet, images not built yet). Tester, 2026-12-06: say that something is MISSING, and
+// what, and where to fix it. Returns the notice HTML, or '' when at least one node can take it.
+function _ccBlockedHtml() {
+    if (!_curType || _ccNodes === null) return '';
+    const T = window.t;
+    const link = (hash, key) => ` <a href="/settings#${hash}">${escapeHtml(T(key))}</a>`;
+    const lines = [];
+    if (!_ccNodes.length) {
+        lines.push(escapeHtml(T('containers.create.blocked.no_node')) + link('deploiement/enroll', 'containers.create.blocked.go_enroll'));
+    } else {
+        for (const n of _ccNodes) {
+            const b = _ccNodeBlock(n);
+            if (!b) return '';                       // one node fits: nothing is blocked
+            const name = escapeHtml(n.name || n.host || ('#' + n.id));
+            if (b.why === 'cap') {
+                lines.push(`<b>${name}</b> : ` + escapeHtml(T('containers.create.blocked.node_cap').replace('{cap}', b.cap))
+                           + link('noeuds/' + n.id, 'containers.create.blocked.go_nodes'));
+            } else if (b.why === 'unreachable') {
+                lines.push(`<b>${name}</b> : ` + escapeHtml(T('containers.create.blocked.node_unreachable'))
+                           + link('noeuds/' + n.id, 'containers.create.blocked.go_nodes'));
+            } else {
+                const what = b.tag ? T('containers.create.blocked.node_image').replace('{tag}', b.tag)
+                                   : T('containers.create.blocked.node_no_image').replace('{kind}', b.kind);
+                lines.push(`<b>${name}</b> : ` + escapeHtml(what) + link('deploiement/build', 'containers.create.blocked.go_build'));
+            }
+        }
+    }
+    const title = T('containers.create.blocked.title').replace('{type}', _curType.label || _curType.type || '');
+    return `<div class="cc-blocked-title">${escapeHtml(title)}</div>`
+        + `<ul>${lines.map(l => `<li>${l}</li>`).join('')}</ul>`
+        + `<div class="cc-blocked-foot">${escapeHtml(T('containers.create.blocked.hint'))} `
+        + `<button type="button" class="btn btn-ghost btn-sm" onclick="ccRefreshNodes(this)">${escapeHtml(T('containers.create.blocked.recheck'))}</button></div>`;
+}
+
+// Shows or hides the notice and greys « Add to list » with it.
+function _ccSyncBlocked() {
+    const box = document.getElementById('create-blocked');
+    const html = _ccBlockedHtml();
+    if (box) { box.innerHTML = html; box.style.display = html ? '' : 'none'; }
+    const add = document.getElementById('create-add-btn');
+    if (add) add.disabled = !!html;
 }
 // ─── Panneau « charge des serveurs » de l'étape 2 ───────────────────────────────────────────
 // Ce que le type choisi va PRENDRE sur le nœud, normalisé depuis `resources` du manifeste, en
@@ -793,6 +851,7 @@ async function ccRefreshNodes(btn) {
     if (btn) { btn.disabled = true; btn.textContent = '…'; }
     try { _ccNodes = (await (await fetch('/api/nodes')).json()).nodes || []; } catch (e) { /* on garde le relevé précédent */ }
     _ccNodesAt = Date.now();
+    _ccSyncBlocked();
     document.querySelectorAll('#create-step2-rows .create-row').forEach(row => {
         const sel = row.querySelector('.cc-node-sel');
         if (sel) {
@@ -979,6 +1038,7 @@ async function selectCreateType(chip) {
     host.innerHTML = '';
     host.appendChild(_ccBuildRow(0));
     _ccRefreshRowButtons();
+    _ccSyncBlocked();
 }
 
 // Hostname par défaut de la ligne d'index i (slug du type, incrémenté).
@@ -1090,8 +1150,14 @@ async function addToCart() {
 }
 async function _addToCart() {
     if (!_curType) { _createSetWarn(window.t('js.create.pick_type_first')); return; }
+    // No node can take this type: say WHAT is missing (the notice above lists it), not
+    // « a Docker node is required », which reads as a bug.
+    if (_ccBlockedHtml()) {
+        _createSetWarn(window.t('containers.create.blocked.warn').replace('{type}', _curType.label || _curType.type || ''));
+        return;
+    }
     const rows = [...document.querySelectorAll('#create-step2-rows .create-row')];
-    if (!rows.length) return;
+    if (!rows.length) { _createSetWarn(window.t('js.create.pick_type_first')); return; }
 
     const lines = [];
     const seen = new Set();
@@ -3015,16 +3081,20 @@ async function supprimerProjet(pid, name) {
     if (r.ok) location.reload();
 }
 
+// This file is loaded by containers.html AND projects.html. The Projects page has no alert list,
+// and its project sheet already polls /api/containers every 2-5 s: it fetched 1000 alerts every
+// 5 s for nothing, and the containers twice. Each request is now made only when it is read.
 async function rafraichirDonnees() {
     try {
         const qs = alertsQueryString();
+        const wantAlerts = !!document.getElementById('alerts-list');
+        const wantContainers = !(window._containersAt && Date.now() - window._containersAt < 4000);
         const [r1, r2] = await Promise.all([
-            fetch('/api/containers'),
-            fetch('/api/alerts' + (qs ? '?' + qs : ''))
+            wantContainers ? fetch('/api/containers') : null,
+            wantAlerts ? fetch('/api/alerts' + (qs ? '?' + qs : '')) : null
         ]);
-        const containers = await r1.json();
-        updateContainers(containers);
-        updateAlerts(await r2.json());
+        if (r1) { updateContainers(await r1.json()); window._containersAt = Date.now(); }
+        if (r2) updateAlerts(await r2.json());
     } catch(e) {
         console.error('Erreur rafraîchissement:', e);
     }

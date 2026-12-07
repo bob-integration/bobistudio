@@ -1,7 +1,23 @@
 {
-  "version": "0.85.0",
-  "date": "2026-11-28",
+  "version": "0.88.0",
+  "date": "2026-12-02",
   "changes": {
+    "libbobi_mvk ABI 11 : box à rapport non entier (0.88.0)": [
+      "mvk_box_idx_fields_u8/u16 : à rapport non entier, sous filtre box, le multiview réduisait en numpy (box au plus grand facteur entier puis prélèvement au plus proche), après avoir retissé l'image si la source est entrelacée. Le noyau fait la moyenne des seuls blocs que le prélèvement retient, depuis un plan ou directement depuis les deux champs. Identique octet pour octet (garde tests/verif_multiview_box_idx.py). Multiview >= 0.116.42 l'utilise.",
+      "⚠ BUMP NÉCESSAIRE : `version` ET `image_tag` ; un conteneur n'adopte la bibliothèque qu'en changeant d'image_tag (recréation)."
+    ],
+    "libbobi_mvk ABI 10 : box depuis les deux champs (0.87.0)": [
+      "mvk_box_fields_u8/u16 : la réduction box du multiview lit directement les deux champs d'une source entrelacée, sans retisser l'image pleine. mvk_box (ABI 9) passe par le même corps de calcul. Identique octet pour octet (gardes tests/verif_multiview_box_fields.py et verif_multiview_box_noyau.py). Multiview >= 0.116.41 l'utilise ; sur une image plus ancienne il retisse comme avant.",
+      "⚠ BUMP NÉCESSAIRE : `version` ET `image_tag` ; un conteneur n'adopte la bibliothèque qu'en changeant d'image_tag (recréation)."
+    ],
+    "libbobi_mvk ABI 9 et audio RDMA en paquets (0.86.0)": [
+      "libbobi_mvk ABI 9 : mvk_box_u8/u16, filtre d'aire (box) du multiview en C, réduction et placement en une passe dans le canevas. Résultat identique octet pour octet à numpy (garde tests/verif_multiview_box_noyau.py). Multiview >= 0.116.40 l'utilise ; sur une image plus ancienne il garde numpy et compte ses replis (mvk_miss.place).",
+      "bobi-rdmad : audio en paquets dans le démon ; libmxl-fabrics patchée (mxl-fabrics-audio-one-mr) : tampon audio enregistré en une seule zone mémoire par cible. Les deux nœuds d'un lien doivent porter cette image (session RDMA, e4d61a3b).",
+      "⚠ BUMP NÉCESSAIRE : `version` ET `image_tag` ; un conteneur n'adopte ces binaires qu'en changeant d'image_tag (recréation)."
+    ],
+    "Démon de réplication RDMA bobi-rdmad (0.85.1)": [
+      "/usr/local/bin/bobi-rdmad : un démon de réplication RDMA par interface (sources plugins/_compute_runtime/rdmad, protocole dans PROTOCOL.md), compilé en x86-64-v2 contre la libmxl de l'image. Remplace les deux conteneurs mxl-fabrics-demo d'un lien quand le réglage rdma_transport du service rdma vaut daemon ; mxl-fabrics-demo reste pour le mode containers. Ses dépendances dynamiques sont vérifiées au build, comme le reste du chemin RDMA."
+    ],
     "Keyers à découpe du mélangeur en C (0.85.0)": [
       "libbobi_mvk ABI 8 : mvk_kchroma_y/c et mvk_klin_y/c (u8 et u16). Keyer chroma et keyer linear/luma du mélangeur : la lecture de table et le composite sur le PGM en une passe par plan, l'alpha n'est plus matérialisé. Résultat identique octet pour octet au calcul numpy (garde tests/verif_mixer_chroma_noyau.py). Mixer >= 0.23.73 les utilise ; sur une image plus ancienne il garde numpy et le dit (/state mvk_key false, refus comptés dans loop_timing)."
     ],
@@ -324,5 +340,5 @@
     ],
     "Bugs connus": []
   },
-  "image_tag": "bobi-compute:0.85.0"
+  "image_tag": "bobi-compute:0.88.0"
 }

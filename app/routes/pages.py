@@ -1000,6 +1000,31 @@ def backup_page():
     # Redirige vers l'onglet Database de la page Réglages
     return redirect(url_for("routes.settings_page") + "#database")
 
+def _plugin_settings_tabs():
+    """Settings tabs declared by plugins (`ui.settings_tab`), rendered here.
+
+    Each template is rendered ON ITS OWN: a broken plugin template loses its tab, never the
+    Settings page. It receives the same globals as any page (`_`, `has_perm`…) plus
+    `plugin_type` and `splash_plugins` (labels of the plugins that declare `startup_splash`)."""
+    import logging
+    from flask import render_template_string
+    from markupsafe import Markup
+    from .. import plugins
+    out = []
+    splash_plugins = ", ".join(plugins.startup_splash_users())
+    for t in plugins.settings_tabs():
+        try:
+            with open(t["path"], encoding="utf-8") as f:
+                html = render_template_string(f.read(), plugin_type=t["type"],
+                                              splash_plugins=splash_plugins)
+        except Exception as e:
+            logging.getLogger(__name__).warning("settings tab of plugin %s not rendered: %s",
+                                                t["type"], e)
+            continue
+        out.append({**t, "html": Markup(html)})
+    return out
+
+
 @bp.route("/settings")
 @require_login
 def settings_page():
@@ -1024,7 +1049,15 @@ def settings_page():
     # (`config.CATALOGUE_ORG`). La passer au gabarit évite un « {org} » brut à
     # l'écran avant la première lecture de l'API.
     from ..catalogue import _reglages as _cat_reglages
+    from .. import plugins as _plugins
+    plugin_tabs = _plugin_settings_tabs()
     return render_template("settings.html", core_tabs=tabs,
+                           plugin_tabs=plugin_tabs,
+                           plugin_tabs_js=[{"nav_tab": t["nav_tab"]} for t in plugin_tabs],
+                           # the PiP template library (app/pip_library.py) is read by the
+                           # multiview alone: its tab shows only while the multiview is there
+                           pip_tab=_plugins.is_plugin("multiview")
+                           and not _plugins.is_disabled("multiview"),
                            # the Audio plugins tab (LV2 library) is the audio service's template
                            audio_service=core_plugins.is_service("audio"),
                            timezones=_timezones_par_region(),

@@ -40,6 +40,11 @@
     padding-bottom: var(--space-2); border-bottom: 1px solid var(--border-soft); }
 .cpanel-snap-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cpanel-hint { font-size: 0.8em; margin: 0; }
+/* External control block: a full address must stay readable and copyable, never overflow the panel. */
+.cpanel-sub-title { margin: var(--space-2) 0 0; font-size: 0.85em; font-weight: 600; }
+.cpanel-address { flex: 1; min-width: 0; overflow-wrap: anywhere; font-family: var(--font-mono);
+    font-size: 0.8em; padding: 4px 6px; border: 1px solid var(--border-soft); border-radius: var(--radius-small, 4px); }
+.cpanel-line { margin: 0; font-size: 0.9em; }
 .cpanel-status { font-size: 0.82em; min-height: 1.2em; }
 .cpanel-status.ok  { color: var(--status-running-fg); }
 .cpanel-status.err { color: var(--status-stopped-fg); }
@@ -52,3 +57,8 @@
 .cpanel-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .cpanel-danger { margin-top: var(--space-2); padding-top: var(--space-3); border-top: 1px solid var(--border-soft); }
 .cpanel-danger .ctl-push { color: var(--status-stopped-fg); border-color: var(--status-stopped-fg); }
+/* Compositor fabric (2026-12-06): a cut wall lists its shards, one card each. */
+.cpanel-card { display: flex; flex-direction: column; gap: 2px; padding: var(--space-2);
+    border: 1px solid var(--border-soft); border-radius: var(--radius-small, 4px); }
+.cpanel-card p { margin: 0; }
+.cpanel-warn-text { color: var(--status-warning-fg); }

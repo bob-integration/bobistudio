@@ -20,6 +20,7 @@ La bande passante mémoire (`membw`) est fusionnée dans chaque snapshot pour l'
 """
 import json
 import logging
+from .live_state import runs_in_monitor  # web role: runs in the monitor process
 import os
 import platform
 import shutil
@@ -727,6 +728,7 @@ def _merge_prep(node_id, snap, node):
         log.debug("node_health merge prép nœud %s: %s", node_id, e)
 
 
+@runs_in_monitor("node_health.forcer_prep", wait_s=15)
 def forcer_prep(node_id):
     """Re-sonde MAINTENANT la prép hôte d'un nœud (bouton « revérifier » du Monitoring) et
     remet à zéro la cadence de dérive. Renvoie {ok, prep} — `prep` None si le nœud n'a pas de
@@ -1271,6 +1273,7 @@ def _sample_one(node):
         log.debug("node_health nœud %s: %s", host, e)
 
 
+@runs_in_monitor("node_health.sample_all", wait_s=15)
 def sample_all(force=False):
     """Échantillonne le contrôleur + tous les nœuds (throttlé `node_health_interval_s`, défaut 5 s).
     Appelée depuis `surveillance` à chaque tick → no-op tant que l'intervalle n'est pas écoulé."""
@@ -1424,3 +1427,10 @@ def stats_24h(node_key):
     return {"count": len(rows), "span_s": span,
             "cpu": _agg("cpu"), "mem": _agg("mem"),
             "shm": _agg("shm"), "membw": _agg("membw")}
+
+
+# Shared with the web process (app/live_state.py): filled by the sampler, read by the routes.
+from . import live_state as _live_state                                       # noqa: E402
+
+_live_state.share(globals(), "node_health", ("_last", "_hist"))
+_live_state.share(globals(), "node_health_stats", ("_stats",), period_s=30.0)

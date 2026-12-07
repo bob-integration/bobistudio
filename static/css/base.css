@@ -132,6 +132,8 @@
     --bus-dissolve-text: #f0f8ff;
     --bus-keyer:      #d68a1f;          /* ambre — keyer source on PGM only */
     --bus-keyer-text: #fff8e0;
+    --bus-aux:        #8e6cc8;          /* violet — AUX, bus de sortie à source choisie (mélangeur 0.23.83) */
+    --bus-aux-text:   #f6f0ff;
 
     /* ─── Alias de compatibilité (ne PAS supprimer) ───────────────────────────
        Des pages écrites au fil de l'eau nomment leurs surfaces autrement que la
@@ -995,6 +997,20 @@ input[type="number"].has-stepper { -moz-appearance: textfield; appearance: textf
 .reg-grille textarea.ctl-input { resize: vertical; font-family: var(--font-base); }
 .reg-grille .reg-large { grid-column: 1 / -1; }
 .updw-banner > span { flex: 1 1 240px; }
+/* Mise en service (layout.html + static/js/setup_guide.js) : la liste de l'assistant, rouverte
+   depuis n'importe quelle page. Bordure 1px, pas de bande colorée (charte). */
+.sg-dlg { max-width: 760px; }
+.sg-dlg .wiz-note { background: var(--bg-input); border: 1px solid var(--border);
+                    border-radius: var(--radius-small, 4px); padding: 12px 14px;
+                    font-size: 0.9em; line-height: 1.55; margin-bottom: var(--space-3); }
+.sg-dlg .wiz-note a { color: var(--accent); }
+.sg-dlg .wiz-next { margin: 8px 0 0; padding-left: 20px; }
+.sg-dlg .wiz-next li { margin-bottom: 6px; }
+/* `/settings?focus=<id>` : le bloc qu'un lien de l'assistant désigne, signalé à l'arrivée. */
+.set-focus { outline: 2px solid var(--accent); outline-offset: 4px;
+             border-radius: var(--radius-small, 4px); animation: set-focus-fade 4s ease-out forwards; }
+@keyframes set-focus-fade { 0%, 60% { outline-color: var(--accent); } 100% { outline-color: transparent; } }
+@media (prefers-reduced-motion: reduce) { .set-focus { animation: none; } }
 .modal-head {
     display: flex;
     justify-content: space-between;
@@ -3009,10 +3025,27 @@ body.wiring .topo-port-clash .topo-port-dot {
 .topo-port-out.topo-port-free.topo-port-data:hover .topo-port-dot {
     background: var(--topo-flow-data);
 }
+/* The output being wired reads as a PRESSED key. Before, only its 8 px dot changed — from the video
+   blue to the accent blue in the default theme — and the targets' halo outshone it: testers could
+   not tell whether the click had registered (2026-12-06). Whole row, bold label, larger dot, and
+   one pulse at the click. */
+.topo-port-wire-src {
+    background: color-mix(in srgb, var(--accent) 28%, transparent);
+    outline: 1px solid var(--accent);
+    border-radius: var(--radius-small);
+    animation: topo-wire-src-pulse 0.6s ease-out 1;
+}
+.topo-port-wire-src .topo-port-label { color: var(--text-strong); font-weight: 700; }
 .topo-port-wire-src .topo-port-dot {
     background: var(--accent) !important;
-    box-shadow: 0 0 0 2px var(--bg-elev), 0 0 0 4px var(--accent-soft);
+    flex-basis: 12px; width: 12px; height: 12px;
+    box-shadow: 0 0 0 2px var(--bg-elev), 0 0 0 4px var(--accent);
 }
+@keyframes topo-wire-src-pulse {
+    0%   { box-shadow: 0 0 0 0 var(--accent); }
+    100% { box-shadow: 0 0 0 8px transparent; }
+}
+@media (prefers-reduced-motion: reduce) { .topo-port-wire-src { animation: none; } }
 /* Slot d'entrée libre d'un multiview : placeholder dashed */
 .topo-port-placeholder .topo-port-label {
     color: var(--text-muted);
@@ -4016,10 +4049,12 @@ body.wiring .topo-node-target  {
 body.wiring .topo-node-target:hover {
     background: var(--accent-soft);
 }
+/* Source card: at least as strong as a target, but told apart from one by its tinted fill. */
 body.wiring .topo-node-wire-src {
     opacity: 1;
     border-color: var(--accent) !important;
-    box-shadow: 0 0 0 1px var(--accent);
+    box-shadow: 0 0 0 3px var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, var(--bg-elev));
     pointer-events: auto;
 }
 
@@ -4056,6 +4091,32 @@ body.wiring .topo-node-wire-src {
     font-family: var(--font-base);
 }
 .wire-banner-cancel:hover { background: var(--bg-hover); }
+.wire-banner .ctl-push { min-height: 32px; padding: 5px 10px; }
+
+/* Multi-wiring (Câbles): order number on the selected outputs and on the planned inputs. */
+.topo-multi-n {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 1.6em; height: 1.6em; padding: 0 4px;
+    border-radius: 0.8em;
+    background: var(--accent); color: var(--bg);
+    font-family: var(--font-mono); font-weight: 700; font-size: 0.95em; line-height: 1;
+    flex: none;
+}
+.topo-port-multi .topo-port-label,
+.topo-port-multi-dst .topo-port-label { color: var(--text-strong); font-weight: 600; }
+/* While picking: the other outputs of the same essence stay clickable on dimmed cards. */
+body.wiring .topo-node-multi-src { opacity: 0.85; }
+body.wiring .topo-port-multi-pick { pointer-events: auto; cursor: pointer; }
+body.wiring .topo-port-multi-pick:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); border-radius: var(--radius-small); }
+body.wiring .topo-port-multi-preview { background: color-mix(in srgb, var(--accent) 22%, transparent); border-radius: var(--radius-small); }
+body.wiring .topo-port-multi-preview .topo-port-dot { background: var(--accent) !important; }
+body.wiring .topo-port-multi-preview .topo-port-label { color: var(--text-strong); }
+.topo-port-multi {
+    background: color-mix(in srgb, var(--accent) 28%, transparent);
+    outline: 1px solid var(--accent);
+    border-radius: var(--radius-small);
+}
+.topo-port-multi-dst.topo-port-clash .topo-multi-n { background: var(--status-warning-fg); }
 
 /* ─── Menu custom « Type (optionnel) » : catégories + sous-menu fly-out ─── */
 .type-menu { position: relative; width: 180px; }
@@ -4331,6 +4392,13 @@ body.wiring .topo-node-wire-src {
 .cc-loading { padding: 6px 0; animation: cc-loading-pulse 1.4s ease-in-out infinite; }
 @keyframes cc-loading-pulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .cc-loading { animation: none; } }
+/* « Nothing can take this type »: a missing prerequisite, not a failure → warning colours. */
+.cc-blocked { margin: 6px 0 10px; padding: 8px 12px; font-size: 0.88em; border-radius: var(--radius-small);
+              border: 1px solid var(--status-warning-fg); background: var(--status-warning-bg); color: var(--text); }
+.cc-blocked-title { font-weight: 600; color: var(--status-warning-fg); }
+.cc-blocked ul { margin: 6px 0; padding-left: 18px; }
+.cc-blocked li { margin: 2px 0; }
+.cc-blocked-foot { color: var(--text-muted); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .create-step2-actions { margin-top: 12px; }
 .create-step2-actions .btn { margin: 0; }
 
@@ -5506,7 +5574,7 @@ th.mxl-sortable.sort-desc .mxl-sort-icon { opacity: 1; color: var(--accent); }
     line-height: 1.5;
     max-width: 62ch;                      /* prose : on reste dans la plage lisible */
 }
-/* Startup splash (Settings → Branding): the fields beside a 16:9 preview, one column when narrow. */
+/* Startup splash (the multiview plugin's Settings tab): the fields beside a 16:9 preview, one column when narrow. */
 .splash-layout {
     display: flex;
     flex-wrap: wrap;

@@ -47,7 +47,7 @@ import subprocess
 import sys
 
 KIND = "blackmagic"
-SCRIPT_VERSION = "1.5.0"
+SCRIPT_VERSION = "1.7.0"
 
 EXIT_OK, EXIT_REBOOT, EXIT_SHUTDOWN = 0, 10, 11
 
@@ -114,7 +114,92 @@ PROBES = {
     #   stays unusable and the shutdown hangs until a forced reboot.
     #   `/sys/kernel/realtime` exists on RT kernels only; `uname -v` is the fallback.
     "preempt_rt": "grep -qx 1 /sys/kernel/realtime 2>/dev/null || uname -v | grep -q PREEMPT_RT",
+    # ★ ADDED 2026-12-01. The fault comes from `bmio_notify_list_t`: the prebuilt blob reads `lock`
+    #   at 0x28 and `count` at 0x30, and RT doubles `wait_queue_head_t` (24 → 48 bytes) in front of
+    #   them. Blackmagic confirmed it and has a fix coming; meanwhile a node can carry a local patch
+    #   of `bmio_client.h` (dell-1 since 2026-12-01: 0 Oops on output, input, and both at once).
+    #   Every known patch pins the layout with an assertion on that offset — that is what we grep,
+    #   in the source DKMS built FOR THE RUNNING KERNEL, and only if the loaded module is not older
+    #   than that header (a patched source that was never rebuilt still crashes). A reinstall of
+    #   desktopvideo puts the stock header back: the probe goes false and the full warning returns.
+    #   Prints the patched version, nothing otherwise.
+    "rt_patched": "v=$(dkms status blackmagic-io 2>/dev/null | sed -n \"s#^blackmagic-io[/,] *\\([^,]*\\), "
+                  "$(uname -r)[,:].*installed.*#\\1#p\" | head -1); h=/usr/src/blackmagic-io-$v/bmio_client.h; "
+                  "m=$(modinfo -n blackmagic-io 2>/dev/null); [ -n \"$v\" ] && [ -n \"$m\" ] && "
+                  "grep -Eq 'offsetof\\(bmio_notify_list_t, *lock\\) *== *0x28' \"$h\" && "
+                  "[ ! \"$h\" -nt \"$m\" ] && echo \"$v\"",
+    # The header the PREEMPT_RT fix edits, for the INSTALLED package version (not the running
+    # kernel's build): whether it is stock, fixed, or something else is decided in Python.
+    "rt_src":  "v=$(dpkg-query -W -f='${Version}' desktopvideo 2>/dev/null); "
+               "[ -n \"$v\" ] && cat /usr/src/blackmagic-io-$v/bmio_client.h 2>/dev/null",
+    "arch":    "dpkg --print-architecture 2>/dev/null",
 }
+
+
+# ─── PREEMPT_RT fix (2026-12-07) ───────────────────────────────────────────────────────────────────
+# Applied AUTOMATICALLY by the job on every node it manages, RT or not: under `#if CONFIG_PREEMPT_RT
+# && CONFIG_X86_64` the struct is unchanged on any other kernel, and a node fixed in advance can
+# move to RT (rt_kernel accepts a DeckLink node whose source is fixed, and its DKMS build for the new
+# kernel then uses the fixed source). Decided by the user on 2026-12-07.
+#
+# A CLOSED list of versions: the offsets come from Blackmagic's prebuilt object, checked by
+# disassembly for each (16.4a1 by the third-party fix Blackmagic pointed to, 16.5a1 on dell-1,
+# 16.6a3 on 2026-12-02 — `bmio_notify_add` still reads lock at 0x28 and count at 0x30). Another
+# version is left alone until someone has looked at its object: a wrong layout there would not
+# crash at build time, it would corrupt memory at run time. x86_64 only (dpkg `amd64`, the same
+# vocabulary as _architecture_noeud), for the same reason.
+# Same edit as node_agent/host_drivers/patches/blackmagic-io-preempt-rt-notify-layout.patch
+# (kept for manual use; tests/verif_pilote_blackmagic_rt.py checks both give the same file).
+# Done in Python, not with patch(1): a minimal node may not carry it.
+RT_FIX_VERSIONS = ("16.4a1", "16.5a1", "16.6a3")
+RT_FIX_MARKER = re.compile(r"offsetof\(bmio_notify_list_t, *lock\) *== *0x28")
+RT_FIX_STOCK = ("typedef struct bmio_notify_list\n"
+                "{\n"
+                "\tstruct list_head head;\n"
+                "\twait_queue_head_t wait;\n"
+                "\tbm_spinlock_t* lock;\n"
+                "\tsize_t count;\n"
+                "} bmio_notify_list_t;\n")
+RT_FIX_FIXED = ("typedef struct bmio_notify_list\n"
+                "{\n"
+                "\tstruct list_head head;\n"
+                "#if defined(CONFIG_PREEMPT_RT) && defined(CONFIG_X86_64)\n"
+                "\t/* The prebuilt blob (bmio_notify_add/read/clear) reads `lock` at 0x28 and `count` at 0x30,\n"
+                "\t   offsets computed with a 24-byte non-RT wait_queue_head_t. PREEMPT_RT makes it larger,\n"
+                "\t   which shifted `lock` and made the blob take a NULL spinlock. Keep the blob's layout and\n"
+                "\t   move the real wait queue after the fields it reads. */\n"
+                "\tunsigned char wait_slot[24];\n"
+                "#else\n"
+                "\twait_queue_head_t wait;\n"
+                "#endif\n"
+                "\tbm_spinlock_t* lock;\n"
+                "\tsize_t count;\n"
+                "#if defined(CONFIG_PREEMPT_RT) && defined(CONFIG_X86_64)\n"
+                "\twait_queue_head_t wait;\n"
+                "#endif\n"
+                "} bmio_notify_list_t;\n"
+                "\n"
+                "#if defined(CONFIG_PREEMPT_RT) && defined(CONFIG_X86_64)\n"
+                "#include <linux/build_bug.h>\n"
+                "#include <linux/stddef.h>\n"
+                "static_assert(offsetof(bmio_notify_list_t, lock) == 0x28, \"blob expects notify lock at 0x28\");\n"
+                "static_assert(offsetof(bmio_notify_list_t, count) == 0x30, \"blob expects notify count at 0x30\");\n"
+                "static_assert(offsetof(bmio_notify_list_t, wait) >= 0x38, \"wait queue overlaps the blob's fields\");\n"
+                "#endif\n")
+
+
+def rt_src_state(header):
+    """'fixed' | 'stock' | 'unknown' (missing, or a header we do not recognise: left alone)."""
+    if not header:
+        return "unknown"
+    if RT_FIX_MARKER.search(header):
+        return "fixed"
+    return "stock" if header.count(RT_FIX_STOCK) == 1 else "unknown"
+
+
+def rt_fix_applies(f):
+    return (f.get("arch") == "amd64" and f.get("package") in RT_FIX_VERSIONS
+            and f.get("rt_src") == "stock")
 
 
 def _sh(cmd, timeout=120):
@@ -251,6 +336,10 @@ def gather_facts(probe=live_probe):
     rc_bt, built = probe("built")
     _, noyau = probe("kernel")
     rc_rt, _rt = probe("preempt_rt")
+    # Only asked on RT: on any other kernel the answer means nothing and costs a dkms call.
+    rc_rp, rp = probe("rt_patched") if rc_rt == 0 else (1, "")
+    rc_src, src = probe("rt_src")
+    _, arch = probe("arch")
     try:
         noeuds = int((devdir or "0").strip() or 0)
     except ValueError:
@@ -275,6 +364,9 @@ def gather_facts(probe=live_probe):
             "built": _count(built) if rc_bt == 0 else 0,
             "kernel": (noyau or "").strip(),
             "preempt_rt": rc_rt == 0,
+            "rt_patched": (rp or "").strip() or None if rc_rp == 0 else None,
+            "rt_src": rt_src_state(src if rc_src == 0 else ""),
+            "arch": (arch or "").strip(),
             "flashed_boot": _marqueur_lu()}
 
 
@@ -358,7 +450,17 @@ def _plan(status, code, **kw):
 def decide(f):
     """Facts -> plan. status in:
     install | install_needs_file | missing_prereqs | no_tool | no_card | ok | pending_shutdown
-    | update | unreadable."""
+    | update | unreadable | rt_fix."""
+    plan = _decide(f)
+    # Only where nothing else is to do: install/upgrade apply the fix themselves once the package
+    # is in (cf. _run), and a firmware update or a pending power-off comes first.
+    if plan["status"] in ("ok", "no_card") and rt_fix_applies(f):
+        return _plan("rt_fix", "rt_fix_needed", params={"version": f["package"]},
+                     steps=[{"id": "rt_fix", "params": {"version": f["package"]}}])
+    return plan
+
+
+def _decide(f):
     # ★ L'ABSENCE DE PILOTE PASSE AVANT TOUT. Sans lui il n'y a ni outil, ni /dev/blackmagic, ni
     #   la moindre information sur les cartes — et c'est la situation d'un nœud neuf. La traiter
     #   en dernier reviendrait à répondre « aucune carte » à quelqu'un qui vient d'en poser une.
@@ -463,15 +565,35 @@ def rows_for_ui(f, plan):
 def warnings(f):
     """Codes the UI shows ABOVE the plan, whatever the plan is. Not a refusal: the install works,
     and a fixed driver would make the warning wrong, not the install."""
+    if f.get("preempt_rt") and f.get("rt_patched"):
+        return [{"code": "preempt_rt_patched",
+                 "params": {"kernel": f.get("kernel") or "?", "version": f["rt_patched"]}}]
     if f.get("preempt_rt"):
         return [{"code": "preempt_rt", "params": {"kernel": f.get("kernel") or "?"}}]
     return []
 
 
-RT_WARNING = ("WARNING: this node runs a PREEMPT_RT kernel (%s). Desktop Video 16.4a1 and 16.5a1 "
+RT_WARNING = ("WARNING: this node runs a PREEMPT_RT kernel (%s). Desktop Video 16.4a1 to 16.6a3 "
               "install and load fine on it, then crash in the kernel on the FIRST frame played or "
               "captured (bmio_notify_add): the card stays unusable and the node needs a forced "
-              "reboot. Boot a non-RT kernel to use DeckLink cards on this node.")
+              "reboot. For " + ", ".join(RT_FIX_VERSIONS) + " this job applies an unofficial fix; "
+              "for any other version, boot a non-RT kernel to use DeckLink cards on this node.")
+
+RT_PATCHED_NOTE = ("NOTE: this node runs a PREEMPT_RT kernel (%s) and Desktop Video %s carries a LOCAL, "
+                   "unofficial fix of bmio_notify_list_t (bmio_client.h). Installing or upgrading the "
+                   "driver puts the stock header back; this job then applies the fix again if the new "
+                   "version is one it knows.")
+
+
+def _rt_notice(probe):
+    """What to say about the RT kernel, or None on a non-RT kernel."""
+    if probe("preempt_rt")[0] != 0:
+        return None
+    noyau = (probe("kernel")[1] or "?").strip()
+    rc, ver = probe("rt_patched")
+    if rc == 0 and (ver or "").strip():
+        return RT_PATCHED_NOTE % (noyau, ver.strip())
+    return RT_WARNING % noyau
 
 
 def state(probe=live_probe):
@@ -480,7 +602,7 @@ def state(probe=live_probe):
     return {"kind": KIND, "version": SCRIPT_VERSION, "status": plan["status"], "plan": plan,
             "rows": rows_for_ui(f, plan), "facts": f, "warnings": warnings(f),
             "can_run": plan["status"] in ("update", "install", "upgrade", "missing_prereqs",
-                                          "module_missing"),
+                                          "module_missing", "rt_fix"),
             # Ce que l'interface doit proposer de déposer, et où ça atterrit. `install_needs_file`
             # est le SEUL état où l'absence de fichier EST le problème : c'est là que la zone de
             # dépôt doit apparaître, pas en permanence.
@@ -705,6 +827,74 @@ def build_modules(sh=None):
     return faits, sans_entetes, echecs
 
 
+def apply_rt_fix(sh=None, probe=None, root=""):
+    """Put the PREEMPT_RT fix in the DKMS source of the installed version and rebuild
+    blackmagic-io for every installed kernel that has its headers.
+
+    Returns (result, reboot): result in 'done' | 'already' | 'skipped' | 'failed'. A reboot is
+    needed only when the running kernel is RT with the module loaded — on any other kernel the
+    rebuilt module is the same code. All builds run BEFORE any install: a build that fails (an
+    assertion included) puts the stock header back and installs nothing. `root` is for tests."""
+    sh = sh or _sh
+    probe = probe or live_probe
+    f = gather_facts(probe)
+    if f.get("rt_src") == "fixed":
+        return "already", False
+    if not rt_fix_applies(f):
+        return "skipped", False
+    v = f["package"]
+    path = "%s/usr/src/blackmagic-io-%s/bmio_client.h" % (root, v)
+    say("Applying the unofficial PREEMPT_RT fix of bmio_notify_list_t to %s (Desktop Video %s). "
+        "Reinstalling or upgrading the driver puts the stock header back; this job then applies "
+        "the fix again if the new version is one it knows." % (path, v))
+    try:
+        with open(path, encoding="utf-8") as fh:
+            stock = fh.read()
+        if rt_src_state(stock) != "stock":
+            say("FAILED - %s is not the header this fix was written for; left untouched." % path)
+            return "failed", False
+        backup = path + ".bobi-orig"
+        if not os.path.exists(backup):
+            with open(backup, "w", encoding="utf-8") as fh:
+                fh.write(stock)
+        tmp = path + ".bobi-new"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(stock.replace(RT_FIX_STOCK, RT_FIX_FIXED))
+        os.replace(tmp, path)
+    except OSError as e:
+        say("FAILED - cannot edit %s: %s" % (path, e))
+        return "failed", False
+
+    def restore():
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(stock)
+
+    kernels = [k for k, entetes in installed_kernels(sh) if entetes]
+    for k in kernels:
+        say("Building blackmagic-io %s with the fix for kernel %s..." % (v, k))
+        rc, out = sh("dkms build -m blackmagic-io -v %s -k %s --force 2>&1" % (v, k), timeout=1800)
+        if rc != 0:
+            for ligne in (out or "").strip().splitlines()[-8:]:
+                say("  " + ligne.strip())
+            restore()
+            say("FAILED - build for %s (exit %d). Stock header restored, nothing installed: the "
+                "modules in place are unchanged." % (k, rc))
+            return "failed", False
+    echecs = []
+    for k in kernels:
+        rc, out = sh("dkms install -m blackmagic-io -v %s -k %s --force 2>&1" % (v, k), timeout=1800)
+        if rc != 0:
+            echecs.append(k)
+            for ligne in (out or "").strip().splitlines()[-8:]:
+                say("  " + ligne.strip())
+    if echecs:
+        say("FAILED - install of the fixed module for: %s" % ", ".join(echecs))
+        return "failed", False
+    reboot = f.get("preempt_rt", False) and f.get("modules", 0) > 0
+    say("Fixed module installed for: %s" % (", ".join(kernels) or "-"))
+    return "done", reboot
+
+
 def load_modules(sh=None):
     """modprobe each Blackmagic module. No reboot needed once they are built."""
     sh = sh or _sh
@@ -717,14 +907,16 @@ def load_modules(sh=None):
 def run(probe=live_probe):
     """Said at the START, so it is read before the work, and at the END, where the operator looks
     once the job says DONE."""
-    rt = probe("preempt_rt")[0] == 0
-    if rt:
-        say(RT_WARNING % (probe("kernel")[1] or "?").strip())
+    avant = _rt_notice(probe)
+    if avant:
+        say(avant)
         say("")
     rc = _run(probe)
-    if rt:
+    # Asked again: the job may just have reinstalled the driver over a local fix.
+    apres = _rt_notice(probe)
+    if apres:
         say("")
-        say(RT_WARNING % (probe("kernel")[1] or "?").strip())
+        say(apres)
     return rc
 
 
@@ -783,11 +975,31 @@ def _run(probe=live_probe):
         f = gather_facts(probe)
         plan = decide(f)
 
+    # After an install too: the package has just put the stock header back.
+    correctif = None
+    if rt_fix_applies(f):
+        correctif, redemarrer = apply_rt_fix(probe=probe)
+        if correctif == "failed" and not (besoin_redemarrage or module_charge):
+            return 1
+        if correctif == "done" and redemarrer and not besoin_redemarrage:
+            besoin_redemarrage = True
+            say("")
+            say("DONE - PREEMPT_RT fix installed. A REBOOT is required: the module running now is "
+                "the one without the fix.")
+            return EXIT_REBOOT
+        f = gather_facts(probe)
+        plan = decide(f)
+
     if plan["status"] != "update":
         if besoin_redemarrage:
             say("")
             say("DONE - driver installed. A REBOOT is required to load the kernel modules.")
             return EXIT_REBOOT
+        if correctif == "done":
+            say("")
+            say("DONE - PREEMPT_RT fix installed. Nothing to reboot: on this kernel the module is "
+                "the same code.")
+            return EXIT_OK
         if module_charge:
             return EXIT_OK
         say("Nothing to do: %s" % plan["code"])

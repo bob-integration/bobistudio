@@ -238,6 +238,18 @@ journalctl -u bobistudio -f     # démarrages, arrêts, et ce qui échappe au lo
 tail -f /opt/bobistudio/bobistudio.log   # le journal applicatif lui-même
 ```
 
+**Deux processus (optionnel, désactivé par défaut).** La surveillance (statuts, métriques, santé
+des nœuds, PTP) peut tourner hors du processus web, dans `bobistudio-monitor.service` : les
+commandes de l'interface n'attendent plus derrière elle. Activer, revenir en arrière :
+
+```bash
+/opt/bobistudio/venv/bin/python -m app.process_split on    # ou : install.py --split-processes yes
+/opt/bobistudio/venv/bin/python -m app.process_split off   # retour au processus unique
+```
+
+`systemctl restart bobistudio` relance alors les deux, le web d'abord. Journal de la
+surveillance : `bobistudio-monitor.log`. Une mise à jour garde le choix en place.
+
 Le process écoute sur **`0.0.0.0:5000`** (Waitress si disponible, sinon repli sur le serveur
 de développement Werkzeug avec un avertissement dans les logs — `waitress` est déjà dans
 `requirements.txt`). Ce qu'il y sert dépend du **mode web** (Réglages → Système → Sécurité →
@@ -415,7 +427,7 @@ Points d'attention :
 
 ### 4.2 Enrôlement zéro-touch (recommandé pour plusieurs nœuds)
 
-Depuis Réglages → Déploiement → Nœuds, générer un **jeton d'enrôlement** (one-time), puis sur
+Depuis Réglages → Déploiement → Ajouter un nœud, générer un **jeton d'enrôlement** (one-time), puis sur
 le nœud vierge (via `install.py` → « Nœud de process », qui demande l'adresse du contrôleur et
 ce jeton), ou en repassant le script `install-node.sh` avec les arguments renvoyés par
 l'annonce (`POST /api/nodes/enroll`). Le nœud **s'annonce** au contrôleur, qui lui retourne un
@@ -472,7 +484,7 @@ quelle que soit la façon dont il a été posé) est affiché « À jour » et *
 
 - Le nœud apparaît dans **Monitoring → Serveurs** avec un `last_seen` récent (heartbeat
   `GET /v1/health` périodique).
-- Réglages → Déploiement → Nœuds → le nœud liste ses **capacités déclarées** — comparer à ce
+- Réglages → Nœuds → le nœud liste ses **capacités déclarées** — comparer à ce
   qui a réellement été demandé à l'installation ; une capacité manquante se rattrape via §4.3.
 - Pour `io2110` : le vert de « Rendre Opérationnel » / « Détecter GPU » (pour `gpu`) reflète
   une **sonde réelle** (nvidia-smi + runtime + CUDA userspace pour le GPU ; hugepages/IOMMU/DDP
@@ -521,7 +533,7 @@ quelle que soit la façon dont il a été posé) est affiché « À jour » et *
 > c'est exactement ce qui manque pour sortir cette section de l'état de chantier.
 
 Pour les nœuds qu'on ne peut pas atteindre en SSH avant enrôlement (salle machine, pas de
-clavier), trois aiguillages depuis Réglages → Déploiement → Nœuds, tous pilotés depuis un
+clavier), trois aiguillages depuis Réglages → Déploiement → Ajouter un nœud, tous pilotés depuis un
 **jeton d'enrôlement** pré-généré :
 
 - **PXE/UEFI HTTP** (`app/pxe.py`) : le contrôleur sert `grub.cfg` + un `preseed.cfg` Debian

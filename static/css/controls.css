@@ -477,6 +477,7 @@ input.ctl-knob-val:focus { border-color: var(--accent); background: var(--bg); o
 .ctl-bus-lab--tag[data-bus="pgm"] { background: var(--bus-pgm); color: var(--bus-pgm-text); }
 .ctl-bus-lab--tag[data-bus="pvw"] { background: var(--bus-pvw); color: var(--bus-pvw-text); }
 .ctl-bus-lab--tag[data-bus="dsk"] { background: var(--bus-keyer); color: var(--bus-keyer-text); }
+.ctl-bus-lab--tag[data-bus="aux"] { background: var(--bus-aux); color: var(--bus-aux-text); }   /* AUX (mélangeur 0.23.83) */
 .ctl-bus-lab--tag[data-bus="dis"] { background: var(--bus-dissolve); color: var(--bus-dissolve-text); }
 
 /* Modèle PUPITRE (2026-10-25, promu depuis le mélangeur — ex-`.nkk-btn` / `.nkk-cap` privés de
@@ -576,6 +577,11 @@ input.ctl-knob-val:focus { border-color: var(--accent); background: var(--bg); o
     background:linear-gradient(180deg,#ffd96b 0%,var(--bus-keyer) 50%,#6b4408 100%); color:var(--bus-keyer-text);
     text-shadow:0 0 5px rgba(255,220,150,0.85),0 1px 0 rgba(60,30,0,0.4);
     box-shadow:inset 0 1px 0 rgba(255,255,255,0.4),inset 0 -2px 4px rgba(80,40,0,0.5),0 0 14px rgba(255,160,50,0.55); }
+/* AUX (2026-12-06, mélangeur 0.23.83) : bus de SORTIE dont la source se choisit en exploitation — violet. */
+.ctl-bus--panel[data-bus="aux"]:is([aria-checked="true"],[aria-pressed="true"],.ctl-bus--action) .ctl-bus-cap {
+    background:linear-gradient(180deg,#c3a6f2 0%,var(--bus-aux) 50%,#3f2a66 100%); color:var(--bus-aux-text);
+    text-shadow:0 0 5px rgba(225,205,255,0.85),0 1px 0 rgba(30,10,60,0.4);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,0.4),inset 0 -2px 4px rgba(40,10,80,0.5),0 0 14px rgba(150,100,230,0.55); }
 .ctl-bus--unwired:is([aria-checked="true"],[aria-pressed="true"]) .ctl-bus-cap { opacity:1; }
 .ctl-bus--panel[aria-pressed] .ctl-bus-cap small { font-size:0.72em; margin-top:2px; }
 .ctl-bus.ctl-bus--big { width:var(--ctl-bus-big-w); }
@@ -588,7 +594,72 @@ input.ctl-knob-val:focus { border-color: var(--accent); background: var(--bg); o
 .ctl-bus--hint[data-bus="pvw"] { --ctl-bus-hint: var(--bus-pvw); }
 .ctl-bus--hint[data-bus="dsk"] { --ctl-bus-hint: var(--bus-keyer); }
 .ctl-bus--hint[data-bus="dis"] { --ctl-bus-hint: var(--bus-dissolve); }
+.ctl-bus--hint[data-bus="aux"] { --ctl-bus-hint: var(--bus-aux); }
 .ctl-bus--big .ctl-bus-cap { padding:14px 18px; font-size:0.95em; letter-spacing:0.1em; }
+/* `ctl-bus--reentry` (2026-11-28, mélangeur à plusieurs M/E) : la source est le PROGRAMME d'un autre
+ * banc (« M/E 2 »), pas une entrée — capuchon cerné de tirets à l'accent, comme sur le schéma de
+ * l'assistant. Allumée, elle prend la teinte de son bus comme toute touche. `aria-disabled="true"` :
+ * choix INTERDIT pour l'instant (il fermerait une boucle), atténué et barré du curseur — la touche reste
+ * cliquable pour que l'interface dise pourquoi (refus du moteur). */
+.ctl-bus--panel.ctl-bus--reentry .ctl-bus-cap { outline:1px dashed var(--accent); outline-offset:-4px; }
+.ctl-bus--panel[aria-disabled="true"] { cursor:not-allowed; }
+.ctl-bus--panel[aria-disabled="true"] .ctl-bus-cap { opacity:0.38; }
+
+/* ─── Poussoir de NAVIGATION à voyants (2026-11-29, onglet Réglages du mélangeur) ─────────────
+ * Une touche qui OUVRE une page de réglage (zone) et dit l'état de ce qu'elle règle, sans y aller :
+ * taille FIXE (--ctl-nav-w × 44 px, cible tactile), `--wide` = trois touches de large. Page affichée =
+ * `aria-current="page"` (fond ambre plein, libellé contrasté : lisible en niveaux de gris par le
+ * contraste, pas par la teinte seule). Voyants : `.ctl-push__air` (point rouge d'antenne, en haut à
+ * droite) et `.ctl-push__auto` (« A » à l'accent, en bas à droite : automatique selon la source).
+ *   <button type="button" class="ctl-push ctl-push--nav" aria-current="page">
+ *     <span class="ctl-push__lab">KEY1</span><span class="ctl-push__air"></span><span class="ctl-push__auto">A</span>
+ *   </button> */
+.ctl-push--nav {
+    --ctl-nav-w: 62px;
+    flex: none; width: var(--ctl-nav-w); min-width: var(--ctl-nav-w); max-width: var(--ctl-nav-w);
+    min-height: 44px; height: 44px; padding: 2px 4px; gap: 0; justify-content: center;
+    font-family: var(--font-mono); font-size: 0.72em; letter-spacing: 0.3px; text-transform: none;
+}
+.ctl-push--nav.ctl-push--nav-wide {
+    width: calc(3 * var(--ctl-nav-w) + 8px); min-width: calc(3 * var(--ctl-nav-w) + 8px); max-width: calc(3 * var(--ctl-nav-w) + 8px);
+    justify-content: flex-start; padding: 2px 10px; font-family: var(--font-base); text-transform: none;
+}
+.ctl-push--nav .ctl-push__lab { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctl-push--nav[aria-current="page"] {
+    background: var(--bus-keyer); border-color: var(--bus-keyer); color: var(--bus-keyer-text); font-weight: 800;
+}
+.ctl-push__air {
+    display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex: none;
+    background: var(--bus-pgm); box-shadow: 0 0 0 1px var(--bg-input);
+}
+.ctl-push--nav > .ctl-push__air { position: absolute; top: 4px; right: 4px; }
+.ctl-push__auto { font-family: var(--font-mono); font-size: 0.85em; font-weight: 800; color: var(--accent); line-height: 1; }
+.ctl-push--nav > .ctl-push__auto { position: absolute; bottom: 3px; right: 4px; }
+.ctl-push--nav[aria-current="page"] > .ctl-push__auto { color: var(--bus-keyer-text); }
+
+/* ─── Poussoir LIGNE (2026-11-29, mélangeur « Allumage auto ») ──────────────────────────────────
+ * Une entrée de LISTE : son nom, puis une ligne de résumé (`ctl-push__sub`), sur toute la largeur de
+ * sa colonne ; celle qui est choisie = aria-pressed="true", à la teinte de la page affichée.
+ *   <button class="ctl-push ctl-push--row" aria-pressed="true">
+ *     <span class="ctl-push__lab">KEY 1</span><span class="ctl-push__sub">#3, #7</span></button> */
+.ctl-push--row {
+    display: flex; width: 100%; min-height: 44px; flex-direction: column; align-items: flex-start; justify-content: center;
+    gap: 2px; padding: 4px 10px; text-align: left; text-transform: none;
+}
+.ctl-push--row[aria-pressed="true"] { background: var(--bus-keyer); border-color: var(--bus-keyer); color: var(--bus-keyer-text); }
+.ctl-push--row .ctl-push__lab { display: flex; align-items: center; gap: 6px; font-weight: 700; }
+.ctl-push__sub { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.82em; font-weight: 400; opacity: 0.85; }
+.ctl-push__sub--off { opacity: 0.5; font-style: italic; }          /* ce que la ligne décrit est COUPÉ */
+/* ─── Poussoir SOURCE (2026-11-29) : une source dans une GRILLE de 20 entrées et plus ─────────────
+ * Taille FIXE (jamais étiré), le n° puis le nom de l'entrée (`ctl-push__sub`), voyant en coin : avec
+ * `ctl-push--led`, allumé = choisi. */
+.ctl-push--src {
+    flex: none; width: 96px; min-width: 96px; max-width: 96px; min-height: 44px; height: 44px;
+    flex-direction: column; align-items: flex-start; justify-content: center; gap: 0; padding: 3px 18px 3px 7px;
+    font-family: var(--font-mono); font-size: 0.72em; text-transform: none;
+}
+.ctl-push--src > .ctl-led { position: absolute; top: 6px; right: 6px; }
+.ctl-push--src[hidden] { display: none; }
 
 /* ─── Poussoir VIGNETTE ────────────────────────────────────────────────────────────────────
  * Choisir un MÉDIA (image fixe, clip) : l'image au-dessus du nom, comme le gestionnaire de

@@ -19,6 +19,10 @@ const ok = (c, t, d) => { console.log((c ? '  ok  ' : ' ÉCHEC ') + t); if (!c) 
 let js = html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</script>'));
 js = js.replace(/\{#[\s\S]*?#\}/g, '').replace(/\{\{\s*(video_formats|languages|timezones)[^}]*\}\}/g, '[]')
        .replace(/\{\{[^}]*\}\}/g, 'null').replace(/\nwiz\.start\(\);\s*$/, '\n');
+// The done step renders through the shared guide (static/js/setup_guide.js), loaded by the page
+// before its own script: prepend it, and expose window.SetupGuide as the browser global it is.
+js = fs.readFileSync(path.join(root, 'static', 'js', 'setup_guide.js'), 'utf8')
+     + '\nvar SetupGuide = window.SetupGuide;\n' + js;
 
 function mkEl(id) {
   return { id, innerHTML: '', textContent: '', disabled: false, style: {}, value: '', className: '',

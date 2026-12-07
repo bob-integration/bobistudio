@@ -185,7 +185,7 @@ them.
 
 ## Architecture, in code
 
-- **Controller**: a Flask application (port 5000) plus a supervision thread. No production container runs on it (except in "all-in-one" mode).
+- **Controller**: a Flask application served by Waitress (HTTP, port 5000) and cheroot (HTTPS), 16 threads each, plus a supervision thread. An active + standby pair is possible: database replicated every 5 min, manual failover ([HA.md](HA.md)). No production container runs on it (except in "all-in-one" mode).
 - **Nodes**: enrolled Debian machines (`nodes` table), driven by `app/node_driver.py` through an HTTP **node agent** (`node_agent/agent.py`, per-node token) that handles the Docker lifecycle and host operations.
 - **Containers**: created by `app/docker_driver.py` (ST 2110 MTL engine, dedicated AF-XDP NIC) and `app/docker_compute.py` (compute/media, **macvlan** network — one IP per container).
 
@@ -249,7 +249,7 @@ On the file side all that is left are paths and constants, with no secret at all
 ## Layout
 
 ```
-main.py               ← Flask entry point (port 5000) + supervision thread
+main.py               ← entry point (Waitress, port 5000) + supervision thread
 app/                  ← Python modules (deploy, plugins, node_driver, docker_driver, macros,
                         core_pool/placement, node_health, ptp, ha…) + app/routes/ (REST API)
 plugins/              ← one plugin per container type (plugin.json + script.py + UI)

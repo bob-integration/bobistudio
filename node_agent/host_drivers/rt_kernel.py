@@ -33,6 +33,8 @@ REFUSED on a node with a DeckLink card (PCI vendor 0xbdbd, 2026-11-25): the Blac
 2026-11-23). The node card button used to put such a node on RT without a word; `install-node.sh`
 already kept the normal kernel there. Only an explicit `install-node.sh --rt-kernel` still imposes
 it, through `run --allow-decklink`.
+ACCEPTED since 2026-12-07 when the installed driver's DKMS source carries the PREEMPT_RT fix (the
+`blackmagic` host driver puts it there): `dkms autoinstall -k <rt>` then builds the fixed module.
 
 Only the standard library. `decide` is pure; tests replay facts (tests/verif_rt_kernel_driver.py).
 """
@@ -43,7 +45,7 @@ import subprocess
 import sys
 
 KIND = "rt_kernel"
-SCRIPT_VERSION = "1.2.0"
+SCRIPT_VERSION = "1.3.0"
 EXIT_OK, EXIT_REBOOT = 0, 10
 
 RT_PACKAGES = ("linux-image-rt-amd64", "linux-headers-rt-amd64")
@@ -79,6 +81,11 @@ PROBES = {
     "grub_cfg": "cat %s 2>/dev/null || true" % GRUB_CFG,
     # DeckLink cards on the bus, whether or not their driver is loaded
     "decklink": "grep -l 0xbdbd /sys/bus/pci/devices/*/vendor 2>/dev/null | wc -l",
+    # Prints the installed Desktop Video version when its DKMS source carries the PREEMPT_RT fix
+    # (same marker as blackmagic.py RT_FIX_MARKER — the fix is applied there, only read here).
+    "decklink_rt_fix": "v=$(dpkg-query -W -f='${Version}' desktopvideo 2>/dev/null); [ -n \"$v\" ] && "
+                       "grep -Eq 'offsetof\\(bmio_notify_list_t, *lock\\) *== *0x28' "
+                       "/usr/src/blackmagic-io-$v/bmio_client.h 2>/dev/null && echo \"$v\"",
     "secureboot": "if [ -d /sys/firmware/efi ]; then mokutil --sb-state 2>/dev/null || "
                   "od -An -t u1 -j4 -N1 /sys/firmware/efi/efivars/SecureBoot-* 2>/dev/null || "
                   "{ ls /sys/firmware/efi/efivars/SecureBoot-* >/dev/null 2>&1 || echo no-efi; }; "
@@ -167,6 +174,11 @@ def gather_facts(probe=live_probe):
         f["decklink"] = int((probe("decklink")[1] or "0").strip() or 0)
     except ValueError:
         f["decklink"] = 0
+    if f["decklink"]:
+        rc, v = probe("decklink_rt_fix")
+        f["decklink_rt_fix"] = (v or "").strip() if rc == 0 else ""
+    else:
+        f["decklink_rt_fix"] = ""
     sb = (probe("secureboot")[1] or "").lower()
     byte = re.search(r"^\s*([01])\s*$", sb, re.M)       # efivars byte, when mokutil is missing
     f["secure_boot"] = True if ("secureboot enabled" in sb or (byte and byte.group(1) == "1")) else (
@@ -202,7 +214,8 @@ def needed_modules(f, target):
 def decide(f, allow_decklink=False):
     plan = _decide(f)
     # Last, so it only ever stops a CHANGE: a node already running RT keeps reading « ok ».
-    if plan["status"] == "install" and f.get("decklink") and not allow_decklink:
+    if plan["status"] == "install" and f.get("decklink") and not allow_decklink \
+            and not f.get("decklink_rt_fix"):
         return _plan("refused", "decklink", target=plan.get("target"),
                      params=dict(plan.get("params") or {}, cards=f["decklink"]))
     return plan

@@ -18,6 +18,7 @@ from .images import (_IMAGES, IMAGE_ORDER, _img_lock, _node_img_build, _node_img
                      node_images_state, record_node_only_tag,
                      _base_image_state, BaseImageMissing, _explain_registry_denial)
 from ..auth import require_perm, require_login
+from .. import remote_cmd as _rc
 from ..database import (db_get_nodes, db_get_node, db_get_containers, db_add_node,
                         db_update_node, db_add_alert, db_delete_node)
 
@@ -28,6 +29,10 @@ log = logging.getLogger(__name__)
 @require_login
 def api_list_nodes():
     nodes = db_get_nodes()
+    # `?light=1`: presence, counts and agent fields only, for the 5 s status-dot poll of the
+    # Nodes tab. It skips the re-registration, the image inventory (agent round-trips, ssh
+    # fallback), verify_image and the core/GPU pools, which that poll never read.
+    light = request.args.get("light") == "1"
     # Enrichit : présence de l'image + nombre de conteneurs rattachés + pool de cœurs (pinning).
     from .. import docker_driver, core_pool, node_health, settings as _st, node_driver as _nd
     import time as _t
@@ -40,7 +45,7 @@ def api_list_nodes():
                     n.update(fresh_n)
         except Exception:
             pass
-    if nodes:
+    if nodes and not light:
         from concurrent.futures import ThreadPoolExecutor as _TPE
         with _TPE(max_workers=min(len(nodes), 8)) as _ex0:
             list(_ex0.map(_reenregistrer, nodes))
@@ -63,6 +68,33 @@ def api_list_nodes():
         n["online"] = bool(snap and snap.get("ok") and age is not None and age < fresh)
         n["last_seen_s"] = round(age) if age is not None else None
         n["containers"] = sum(1 for c in conts if c.get("node_id") == n["id"])
+        # Flux d'enrôlement (page Déploiement) : un nœud « en attente » = jeton créé, pas encore
+        # consommé (status=pending + enroll_token non vide). enroll_token reste exposé (l'UI l'affiche
+        # pour l'install manuelle/USB), mais on NE FUITE JAMAIS le mot de passe iLO au navigateur.
+        n["pending_enroll"] = (n.get("status") == "pending" and bool(n.get("enroll_token")))
+        # ★ The agent calls below use THIS copy, taken before the secrets leave `n`. Stripping the
+        #   token first sent the image inventory and verify_image to the agent unauthenticated:
+        #   refused, cached 20 s as an inventory error, and every node read « unreachable » in
+        #   the create palette while all of them were up (2026-12-06).
+        agent_node = dict(n)
+        n.pop("ilo_password", None)
+        # ⚠ LE JETON D'AGENT NE SORT PAS. Cette route n'exige que `@require_login` : elle était
+        # donc lisible par un compte `lecteur`, qui n'a AUCUNE permission. Or `nodes.agent_token`
+        # est le facteur qu'attend l'agent-nœud, lequel expose `/v1/host/exec` — qui exécute
+        # `bash -c <chaîne libre>` en root. Du compte le moins privilégié à un shell root sur
+        # tous les nœuds, il suffisait d'un GET. Relevé le 2026-09-07 par le dépouillement de
+        # conformité sécurité, et vérifié : le jeton sortait bien en clair, 32 caractères.
+        #
+        # Même traitement que pour les conteneurs (`database._container_sans_secret`) : on ne
+        # retire pas l'information, on la remplace par ce que l'interface a besoin de savoir —
+        # le jeton est-il posé, oui ou non. Vérifié : rien côté interface ne lisait la valeur.
+        #
+        # `node_cert` part pour la même raison : c'est le certificat client du nœud, il n'a rien
+        # à faire dans une réponse d'API lue par n'importe quel compte.
+        n["agent_auth"] = "stored" if (n.pop("agent_token", None) or "") else "absent"
+        n.pop("node_cert", None)
+        if light:
+            return
         try:
             n["cores_pool"] = core_pool.cores_status(n["id"])
         except Exception:
@@ -95,7 +127,7 @@ def api_list_nodes():
         # Présence PAR IMAGE (compute/media/webrtc/mtl…) → la palette ne grise un nœud que si
         # l'image du TYPE choisi y manque (cf. plugins.image_kind), au lieu d'exiger bobi-mtl partout.
         try:
-            n["images"] = node_images_state(n)
+            n["images"] = node_images_state(agent_node)
         except Exception as e:
             n["images"] = {}
             log.warning("node_images_state(%s): %s", n.get("id"), e)
@@ -112,32 +144,12 @@ def api_list_nodes():
             n["image_msg"] = ""
         else:
             try:
-                ok, msg = docker_driver.verify_image(n)
+                ok, msg = docker_driver.verify_image(agent_node)
                 n["image_ok"] = ok        # rétro-compat : présence de bobi-mtl UNIQUEMENT (moteur 2110)
                 n["image_msg"] = msg
             except Exception as e:
                 n["image_ok"] = False
                 n["image_msg"] = str(e)
-        # Flux d'enrôlement (page Déploiement) : un nœud « en attente » = jeton créé, pas encore
-        # consommé (status=pending + enroll_token non vide). enroll_token reste exposé (l'UI l'affiche
-        # pour l'install manuelle/USB), mais on NE FUITE JAMAIS le mot de passe iLO au navigateur.
-        n["pending_enroll"] = (n.get("status") == "pending" and bool(n.get("enroll_token")))
-        n.pop("ilo_password", None)
-        # ⚠ LE JETON D'AGENT NE SORT PAS. Cette route n'exige que `@require_login` : elle était
-        # donc lisible par un compte `lecteur`, qui n'a AUCUNE permission. Or `nodes.agent_token`
-        # est le facteur qu'attend l'agent-nœud, lequel expose `/v1/host/exec` — qui exécute
-        # `bash -c <chaîne libre>` en root. Du compte le moins privilégié à un shell root sur
-        # tous les nœuds, il suffisait d'un GET. Relevé le 2026-09-07 par le dépouillement de
-        # conformité sécurité, et vérifié : le jeton sortait bien en clair, 32 caractères.
-        #
-        # Même traitement que pour les conteneurs (`database._container_sans_secret`) : on ne
-        # retire pas l'information, on la remplace par ce que l'interface a besoin de savoir —
-        # le jeton est-il posé, oui ou non. Vérifié : rien côté interface ne lisait la valeur.
-        #
-        # `node_cert` part pour la même raison : c'est le certificat client du nœud, il n'a rien
-        # à faire dans une réponse d'API lue par n'importe quel compte.
-        n["agent_auth"] = "stored" if (n.pop("agent_token", None) or "") else "absent"
-        n.pop("node_cert", None)
 
     if nodes:
         from concurrent.futures import ThreadPoolExecutor
@@ -149,12 +161,34 @@ def api_list_nodes():
                     log.warning("enrichissement d'un nœud: %s", e)
     return jsonify({"nodes": nodes, "agent_bundled": _bundled_agent_version()})
 
+# Fields of a node row typed by an administrator that later reach a command line on the node
+# (possibly fired by another account): each must be what its kind allows. Empty = unset.
+_NODE_FIELD_CHECKS = {
+    "mtl_iface": _rc.safe_iface,
+    "image": _rc.safe_image, "compute_image": _rc.safe_image,
+    "compute_gpu_image": _rc.safe_image, "media_image": _rc.safe_image,
+    "mxl_mount": _rc.safe_abs_path, "media_mount": _rc.safe_abs_path,
+}
+
+
+def _node_fields_error(d):
+    """Error message for the first field of `d` that is not written as its kind requires, or None."""
+    for k, check in _NODE_FIELD_CHECKS.items():
+        v = d.get(k)
+        if v not in (None, "") and check(v) is None:
+            return "valeur invalide pour %s\u00a0: %.60r" % (k, v)
+    return None
+
+
 @bp.route("/api/nodes", methods=["POST"])
 @require_perm("settings.edit")
 def api_add_node():
     d = request.json or {}
     if not d.get("name") or not d.get("host"):
         return jsonify({"error": "name et host requis"}), 400
+    err = _node_fields_error(d)
+    if err:
+        return jsonify({"error": err}), 400
     node_id = db_add_node(
         name=d["name"], host=d["host"], kind=d.get("kind", "docker"),
         mtl_iface=d.get("mtl_iface"), mtl_capable=d.get("mtl_capable", 0),
@@ -966,6 +1000,9 @@ def api_nodes_update_agent_all():
 def api_update_node(node_id):
     if not db_get_node(node_id):
         return jsonify({"error": "nœud introuvable"}), 404
+    err = _node_fields_error(request.json or {})
+    if err:
+        return jsonify({"error": err}), 400
     db_update_node(node_id, **(request.json or {}))
     return jsonify({"status": "ok"})
 
@@ -1231,8 +1268,10 @@ def api_node_nic_queues_get(node_id):
     node = db_get_node(node_id)
     if not node:
         return jsonify({"error": "nœud introuvable"}), 404
-    iface = node.get("mtl_iface") or "ens1f0np0"
-    rc, out, err = ssh_run(node["host"], f"ethtool -l {iface} 2>&1", timeout=8)
+    iface = _rc.safe_iface(node.get("mtl_iface") or "ens1f0np0")
+    if not iface:
+        return jsonify({"error": "nom d'interface invalide en base (mtl_iface)"}), 400
+    rc, out, err = ssh_run(node["host"], _rc.quote_argv(["ethtool", "-l", iface]) + " 2>&1", timeout=8)
     import re as _re
     m_max = _re.search(r"Pre-set maximums.*?Combined:\s*(\d+)", out, _re.S)
     m_cur = _re.search(r"Current hardware settings.*?Combined:\s*(\d+)", out, _re.S)
@@ -1266,7 +1305,11 @@ def api_node_nic_queues_set(node_id):
     node = db_get_node(node_id)
     if not node:
         return jsonify({"error": "nœud introuvable"}), 404
-    iface  = node.get("mtl_iface") or "ens1f0np0"
+    # The name is written into a boot script and a systemd unit on the node, not only passed
+    # as a word of this command: it has to BE an interface name, quoting alone is not enough.
+    iface  = _rc.safe_iface(node.get("mtl_iface") or "ens1f0np0")
+    if not iface:
+        return jsonify({"error": "nom d'interface invalide en base (mtl_iface)"}), 400
     target = max(1, int((request.json or {}).get("combined") or 4))
     # Script de boot (recompute la PCI, désactive RDMA, applique les channels) — POSIX sh.
     boot_sh = (
@@ -1290,7 +1333,7 @@ def api_node_nic_queues_set(node_id):
     b64u = base64.b64encode(unit.encode()).decode()
     # Application RUNTIME (gate dur sur le résultat d'ethtool) puis persistance best-effort.
     cmd = (
-        "IFACE=" + iface + "; TARGET=" + str(target) + "; "
+        "IFACE=" + _rc.quote_argv([iface]) + "; TARGET=" + str(target) + "; "
         "PCI=$(basename \"$(readlink -f /sys/class/net/$IFACE/device 2>/dev/null)\"); "
         "if [ -n \"$PCI\" ]; then "
         "devlink dev param set pci/$PCI name enable_roce value false cmode runtime 2>/dev/null; "

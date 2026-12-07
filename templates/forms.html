@@ -48,9 +48,10 @@
         <div class="create-step-head">
             <span class="create-step-num">{{ _('containers.create.step2') }}</span> {{ _('containers.create.settings') }} — <span id="create-step2-type"></span>
         </div>
+        <div id="create-blocked" class="cc-blocked" role="status" style="display:none"></div>
         <div id="create-step2-rows"></div>
         <div class="create-step2-actions">
-            <button class="btn btn-green" onclick="addToCart()">{{ _('containers.create.add_to_cart') }}</button>
+            <button class="btn btn-green" id="create-add-btn" onclick="addToCart()">{{ _('containers.create.add_to_cart') }}</button>
         </div>
     </div>
 

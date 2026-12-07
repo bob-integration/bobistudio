@@ -80,7 +80,7 @@ def roles_create():
     try:
         r = db_role_create(d.get("label"), expect_type=d.get("expect_type"),
                            instance_uuid=d.get("instance_uuid") or None,
-                           key=d.get("key"))
+                           key=d.get("key"), num=d.get("num"))
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     _notify_ember()
@@ -137,6 +137,44 @@ def roles_purge_offline():
     if nums:
         _notify_ember()
     return jsonify({"ok": True, "supprimes": len(nums), "nums": nums})
+
+
+@bp.route("/api/roles/<int:num>/plugin/<path:p>", methods=["GET", "POST"])
+@require_login
+def role_plugin_proxy(num, p):
+    """The plugin proxy, addressed by EMPLACEMENT number instead of vmid (2026-12-05).
+
+    An external control tool (a régie panel, a mixer controller) must not hold a vmid: it changes
+    when the container is recreated, and the tool would drive what is no longer there. The
+    emplacement number is never reassigned (the one Ember+ uses); it is resolved to its serving
+    container on EVERY request, so re-binding it to another container is followed without
+    touching the tool — an open state stream stays on the container it found, the reconnection
+    reaches the new one. Everything else is the vmid proxy's: declared endpoints, permissions,
+    project scope, state relay, operations journal."""
+    r = db_role_get(num)
+    if not r:
+        return jsonify({"error": "unknown_role", "num": num}), 404
+    c = db_container_by_instance(r.get("instance_uuid"))
+    if not c:
+        # Offline, not "unknown": the tool keeps its address and retries.
+        return jsonify({"error": "role_offline", "num": num, "label": r.get("label")}), 503
+    from .plugin_registry import plugin_proxy
+    return plugin_proxy(c["vmid"], p)
+
+
+@bp.route("/api/instances/<uuid>/plugin/<path:p>", methods=["GET", "POST"])
+@require_login
+def instance_plugin_proxy(uuid, p):
+    """The plugin proxy, addressed by INSTANCE uuid (2026-12-06).
+
+    The address of THIS container, with nothing to create: it survives a recreate and the restart
+    of its project (app/projects.py takes the identity back when no container holds it), not a
+    replacement — that is what an emplacement is for (/api/roles/<num>/plugin/…)."""
+    c = db_container_by_instance(uuid)
+    if not c:
+        return jsonify({"error": "unknown_instance", "instance_uuid": uuid}), 404
+    from .plugin_registry import plugin_proxy
+    return plugin_proxy(c["vmid"], p)
 
 
 def _notify_ember():

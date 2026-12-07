@@ -79,6 +79,7 @@ def main():
     verifier(database.db_api_token_resoudre("bobi_inexistant") is None, "jeton inconnu → None")
     verifier(database.db_api_token_resoudre("pas-un-jeton") is None, "jeton sans préfixe → None")
     verifier(database.db_api_token_resoudre("") is None, "jeton vide → None")
+    database.api_token_touch_wait()     # written off the request path (2026-12-05)
     with database.get_db() as db:
         vu = db.execute("SELECT last_used_at FROM api_tokens WHERE id=?", (tid,)).fetchone()[0]
     verifier(bool(vu), "l'usage est horodaté (last_used_at posé)")

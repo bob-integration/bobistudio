@@ -54,8 +54,11 @@ croissant → deux opérations multi-vmid concurrentes prennent toujours les
 verrous dans le même ordre, jamais d'attente croisée.
 """
 
+import fcntl
 import logging
+import os
 import threading
+import time
 from contextlib import contextmanager
 
 log = logging.getLogger(__name__)
@@ -66,6 +69,73 @@ TIMEOUT_S = 120.0
 # Registre {vmid: RLock} + méta-verrou protégeant sa création paresseuse.
 _locks = {}
 _registry_lock = threading.Lock()
+
+# ─── Across processes (step B of the process split, 2026-12-05) ──────────────────────────
+# Once the monitoring runs in its own process (BOBI_PROCESS_ROLE=web|monitor), a repair there
+# (redeploy of a lost script, TX format drift) and a deploy from the web would no longer exclude
+# each other: the RLocks above live in ONE process. In that mode the OUTERMOST acquisition in a
+# process also takes an flock() on one file per vmid; nested ones (same thread) only count.
+# In the single process (no role) nothing changes, not even the cost.
+LOCK_DIR = os.environ.get("BOBI_LOCK_DIR", "/run/bobistudio/locks")
+_FLOCK_POLL_S = 0.02
+_held = threading.local()           # per thread: {vmid key: [depth, fd]}
+
+
+def _cross_process():
+    from .live_state import role
+    return role() != "all"
+
+
+def _flock_path(key):
+    return os.path.join(LOCK_DIR, "vm-%s.lock" % key)
+
+
+def _acquire(key, timeout, blocking=True):
+    """RLock of the vmid, then (split mode, outermost level) its file lock. All or nothing."""
+    lk = _lock_for(key)
+    t0 = time.monotonic()
+    if not (lk.acquire(timeout=timeout) if blocking else lk.acquire(blocking=False)):
+        return False
+    if not _cross_process():
+        return True
+    held = getattr(_held, "d", None)
+    if held is None:
+        held = _held.d = {}
+    ent = held.get(key)
+    if ent is not None:
+        ent[0] += 1
+        return True
+    try:
+        os.makedirs(LOCK_DIR, mode=0o700, exist_ok=True)
+        fd = os.open(_flock_path(key), os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as e:
+        log.warning("vmlocks: lock file for %s unavailable (%s), in-process lock only", key, e)
+        return True
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held[key] = [1, fd]
+            return True
+        except BlockingIOError:
+            if not blocking or time.monotonic() - t0 >= timeout:
+                os.close(fd)
+                lk.release()
+                return False
+            time.sleep(_FLOCK_POLL_S)
+
+
+def _release(key):
+    held = getattr(_held, "d", None) or {}
+    ent = held.get(key)
+    if ent is not None:
+        ent[0] -= 1
+        if ent[0] == 0:
+            del held[key]
+            try:
+                fcntl.flock(ent[1], fcntl.LOCK_UN)
+            finally:
+                os.close(ent[1])
+    _lock_for(key).release()
 
 
 def _lock_for(vmid):
@@ -96,10 +166,10 @@ def est_verrouille(vmid):
     donc pas de garantie qu'un déploiement ne démarre pas juste après le test ; c'est sans
     conséquence (le pire cas est le comportement historique, une réparation de plus), et ça
     évite d'ajouter un point de blocage dans la boucle de surveillance."""
-    lk = _lock_for(vmid)
-    if not lk.acquire(blocking=False):
+    key = str(vmid)
+    if not _acquire(key, 0, blocking=False):
         return True
-    lk.release()
+    _release(key)
     return False
 
 
@@ -110,15 +180,15 @@ def verrou_vmid(vmid, timeout=TIMEOUT_S, op=""):
     Bloquant jusqu'à `timeout` secondes. Sur timeout : log + alerte, puis on
     exécute quand même le corps (best-effort). `op` = libellé pour les logs.
     """
-    lk = _lock_for(vmid)
-    acquired = lk.acquire(timeout=timeout)
+    key = str(vmid)
+    acquired = _acquire(key, timeout)
     if not acquired:
         _alerter_timeout(vmid, op)
     try:
         yield acquired
     finally:
         if acquired:
-            lk.release()
+            _release(key)
 
 
 @contextmanager
@@ -136,16 +206,15 @@ def verrou_vmids(*vmids, timeout=TIMEOUT_S, op=""):
     acquired = []  # (lock, ok)
     try:
         for v in ordered:
-            lk = _lock_for(v)
-            ok = lk.acquire(timeout=timeout)
+            ok = _acquire(v, timeout)
             if not ok:
                 _alerter_timeout(v, op)
-            acquired.append((lk, ok))
+            acquired.append((v, ok))
         yield
     finally:
-        for lk, ok in reversed(acquired):
+        for v, ok in reversed(acquired):
             if ok:
-                lk.release()
+                _release(v)
 
 
 def _alerter_timeout(vmid, op):

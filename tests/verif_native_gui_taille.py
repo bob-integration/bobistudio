@@ -50,7 +50,7 @@ def ok(cond, titre, detail=""):
 AC = os.environ.get("AUDIO_CONSOLE_DIR") or os.path.join(_R, "plugins", "audio_console")
 acjs = os.path.join(AC, "control.js")
 if not os.path.isfile(acjs):
-    print("  --   console absente (%s) : partie 5 SAUTÉE" % AC)
+    print("  SKIP(component): audio console absent (%s) - part 5 not run" % AC)
 else:
     import re
     js = open(acjs, encoding="utf-8").read()
@@ -62,8 +62,8 @@ else:
        "5b. chaque ouverture (directe, « Ouvrir quand même ») porte l'URI", calls)
 
 if not os.path.isfile(os.path.join(GUI, "viewer.js")):
-    print("  --   plugin plugin_gui absent (%s) : parties 1-4 SAUTÉES, rien de l'hôte ni du panneau n'est vérifié" % GUI)
-    print("\n%d échec(s)" % len(ko) if ko else "\nPartie 5 verte (1-4 sautées).")
+    print("  SKIP(component): plugin_gui plugin absent (%s) - parts 1-4 not run, nothing of the host or the panel is verified" % GUI)
+    print("\n%d échec(s)" % len(ko) if ko else "\nPart 5 green (1-4 not run).")
     sys.exit(1 if ko else 0)
 TMP = tempfile.mkdtemp(prefix="verif_ng_taille_")
 

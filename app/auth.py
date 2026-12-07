@@ -271,13 +271,25 @@ def shm_producer_vmids(shms):
     serveur depuis les manifestes (`derive_wiring`). Sert aux gardes de scoping qui reçoivent un
     shm du client (monitoring, câblage) : on ne fait jamais confiance au shm annoncé, ni au vmid
     qui l'accompagne. Un shm que personne ne produit est absent du résultat."""
+    want = {s for s in shms if s}
+    if not want:
+        return {}
+    return _fleet_producers(want)
+
+
+def shm_producer_map():
+    """{shm: {vmid, …}} for EVERY shm produced in the fleet, in a single pass. A caller that looks
+    up many shms (metrics) must use this rather than one `shm_producer_vmids` call per shm: each
+    call re-derives every manifest (~26 ms for 25 containers, measured 2026-12-05, GIL held)."""
+    return _fleet_producers(None)
+
+
+def _fleet_producers(want):
+    """`want` = set of shms to keep, or None for all of them."""
     from . import plugins as _plugins
     from .database import db_get_containers
     from .routes.shared import _load_dc
-    want = {s for s in shms if s}
     out = {}
-    if not want:
-        return out
     for c in db_get_containers():
         dc = _load_dc(c) or {}
         kind = dc.get("type")
@@ -290,8 +302,9 @@ def shm_producer_vmids(shms):
                         _plugins.derive_wiring(kind, hn, p)["produces"]}
         except Exception:
             continue
-        for s in want & produced:
-            out.setdefault(s, set()).add(c["vmid"])
+        for s in (produced if want is None else want & produced):
+            if s:
+                out.setdefault(s, set()).add(c["vmid"])
     return out
 
 def scoped_project_ids():

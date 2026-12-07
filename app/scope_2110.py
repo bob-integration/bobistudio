@@ -215,13 +215,15 @@ def start(interval=INTERVALLE):
     _started = True
 
     def _loop():
+        from . import liveness
         while True:
             try:
                 from . import ha as _ha
                 if _ha.is_active():
                     pousser_une_fois()
+                liveness.beat("scope-2110")
             except Exception as e:                                 # noqa: BLE001
-                log.warning("scope_2110 : %s", e)
+                liveness.fail("scope-2110", log, e)
             time.sleep(interval)
 
     threading.Thread(target=_loop, daemon=True, name="scope-2110").start()
